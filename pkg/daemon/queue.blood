@@ -164,15 +164,6 @@ pub enum QueueEdit {
     Retry(core.TitleId),
 }
 
-@derive(core.Wire)
-pub struct QueueReply {
-    pub queue: core.Queue
-    @core.Wire(omit_empty: true) pub added: Option<u64> = .None
-    @core.Wire(omit_empty: true) pub skipped: Option<u64> = .None
-    @core.Wire(omit_empty: true) pub removed: Option<u64> = .None
-    @core.Wire(omit_empty: true) pub undo: Option<str> = .None
-}
-
 fn Lineup.add(mut l: Lineup, a: Addition) -> u64 {
     let id = a.batch.card.id.clone()
     let known: std.Set<core.VideoRef> = std.Set.new()
@@ -215,7 +206,7 @@ fn Lineup.reorder(mut l: Lineup, title: core.TitleId, to: u64) fails { core.Erro
     }
 }
 
-fn Lineup.edit(mut l: Lineup, edit: QueueEdit, now: i64, undo_ms: i64, mut reply: QueueReply) fails { core.Error } {
+fn Lineup.edit(mut l: Lineup, edit: QueueEdit, now: i64, undo_ms: i64, mut reply: core.QueueReply) fails { core.Error } {
     match edit {
         .Show => {},
         .Pause(paused) => l.settings.paused = paused,

@@ -109,7 +109,7 @@ pub struct StreamFile {
 pub enum Shelving { Save(core.TitleCard), Unsave(core.TitleId) }
 
 pub linear enum Command {
-    Queue { edit: QueueEdit, reply: Reply<QueueReply> },
+    Queue { edit: QueueEdit, reply: Reply<core.QueueReply> },
     Advance { sample: Sample, reply: Reply<NextItem> },
     Whole { video: core.VideoRef, reply: Reply<Option<(core.TorrentId, u32)>> },
     Resolve { prefix: core.HexPrefix, results: Vec<core.Release>, command: str, reply: Reply<Resolved> },

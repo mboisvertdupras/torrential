@@ -10,6 +10,16 @@ pub struct Queue {
     pub ready: Vec<ReadyTitle>
 }
 
+/// Every edit answers with the queue as it now stands. Only adding and taking away have counts to report.
+@derive(core.Wire)
+pub struct QueueReply {
+    pub queue: Queue
+    @core.Wire(omit_empty: true) pub added: Option<u64> = .None
+    @core.Wire(omit_empty: true) pub skipped: Option<u64> = .None
+    @core.Wire(omit_empty: true) pub removed: Option<u64> = .None
+    @core.Wire(omit_empty: true) pub undo: Option<str> = .None
+}
+
 @derive(Eq, Show, core.Wire) @core.Wire(tag: "type", rename_all: "snake_case")
 pub enum QueueStatus {
     Idle,

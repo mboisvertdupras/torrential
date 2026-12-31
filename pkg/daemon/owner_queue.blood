@@ -151,17 +151,17 @@ fn Owner.valid_copy(o: Owner, d: CopyOf) -> bool {
     !d.files.is_empty() && d.files.all({ n => n.to_u64() < m.files.len() && wanted[n.to_u64()] }) && d.size == m.files[d.files[0].to_u64()].size
 }
 
-pub fn Ctx.queue(c: Ctx, edit: QueueEdit) -> QueueReply fails { core.Error } {
-    c.ask<QueueReply>({ move reply => .Queue { edit: edit.clone(), reply: move reply } })?
+pub fn Ctx.queue(c: Ctx, edit: QueueEdit) -> core.QueueReply fails { core.Error } {
+    c.ask<core.QueueReply>({ move reply => .Queue { edit: edit.clone(), reply: move reply } })?
 }
 
 pub fn Ctx.whole(c: Ctx, video: core.VideoRef) -> Option<(core.TorrentId, u32)> fails { core.Error } {
     c.ask<Option<(core.TorrentId, u32)>>({ move reply => .Whole { video: video.clone(), reply: move reply } })?
 }
 
-fn Owner.edit_queue(mut o: Owner, edit: QueueEdit) -> QueueReply needs { Owning } fails { core.Error } {
+fn Owner.edit_queue(mut o: Owner, edit: QueueEdit) -> core.QueueReply needs { Owning } fails { core.Error } {
     if o.stop.on { fail stopping() }
-    let reply = QueueReply { queue: core.Wire.blank() }
+    let reply = core.QueueReply { queue: core.Wire.blank() }
     if !(edit is .Show) {
         let next = o.line.clone()
         next.edit(edit, wall_ms(), o.config.undo_ms, mut reply)?

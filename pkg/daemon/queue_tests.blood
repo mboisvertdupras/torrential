@@ -6,10 +6,10 @@ const ONE: str = "{\"title\":\"tt9999901\",\"season\":1,\"episode\":1}"
 const TWO: str = "{\"title\":\"tt9999901\",\"season\":1,\"episode\":2}"
 const NIGHT: str = "{\"title\":\"tt0063350\"}"
 
-fn Ctx.edit(ctx: Ctx, action: str, body: str) -> QueueReply needs { Served } fails { core.Error } {
+fn Ctx.edit(ctx: Ctx, action: str, body: str) -> core.QueueReply needs { Served } fails { core.Error } {
     let a = posted(ctx, "/api/queue/$action", body)
     if a.status != 200 { fail core.Error.internal("$action: ${a.body}") }
-    core.json.decode<QueueReply>(a.body) ?? fail core.Error.internal("bad queue reply: ${a.body}")
+    core.json.decode<core.QueueReply>(a.body) ?? fail core.Error.internal("bad queue reply: ${a.body}")
 }
 
 fn Ctx.until_queue(ctx: Ctx, done: |core.Queue| -> bool) -> core.Queue needs { Served } fails { core.Error } {
@@ -22,7 +22,7 @@ fn Ctx.until_queue(ctx: Ctx, done: |core.Queue| -> bool) -> core.Queue needs { S
     }
 }
 
-fn Ctx.undo(ctx: Ctx, reply: QueueReply) -> core.Queue needs { Served } fails { core.Error } {
+fn Ctx.undo(ctx: Ctx, reply: core.QueueReply) -> core.Queue needs { Served } fails { core.Error } {
     let token = reply.undo ?? fail core.Error.internal("nothing to undo")
     ctx.edit("undo", "{\"undo\":\"$token\"}")?.queue
 }
