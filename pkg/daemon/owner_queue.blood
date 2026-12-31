@@ -267,7 +267,7 @@ fn Owner.present(mut o: Owner, i: u64, files: Vec<u32>) -> bool needs { std.sys.
             || job.record.files_verified is .Some(v) && v.get_cloned(n) == .Some(c.metainfo.files[n].size)) { return false }
     }
     c.wanted = [files.contains(n.to_u32()) for n in 0..c.wanted.len()]
-    (try o.reach.ask(job.record.dir, .Lost(c))) is .Ok(.Yes(false))
+    (try o.reach.ask(job.record.dir, .Lost(c))) is .Ok(.Lost(missing)) && missing.is_empty()
 }
 
 fn Owner.whole(mut o: Owner, video: core.VideoRef) -> Option<(core.TorrentId, u32)> needs { std.sys.Clock } {

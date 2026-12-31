@@ -182,6 +182,36 @@ test "queue: a finished file overwritten in place at the same size goes to the T
     }
 }
 
+test "queue: playing a lost episode keeps the other episode ready and still ours to delete" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                let t = small_pack()
+                swarm.publish(t)
+                let _ = ctx.edit("add", TWO)?
+                let _ = ctx.all_are(["downloading"])
+                let second = downloaded(r, "S01E02.mp4")
+                written(second, 8192)
+                swarm.set_rate(1024)
+                let _ = ctx.until_queue({ q => q.titles[0].items[0].verified > 0 })?
+                swarm.set_rate(GI)
+                let _ = ctx.ready(1)?
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.ready(2)?
+                let _ = ctx.all_are(["done"])
+                swarm.set_rate(0)
+                let _ = ctx.start(PlayCommand { source: by_id(t), to: .Folder(.None), files: [0], setup_max_size: .None, finish: .Stream })?
+                let ready = ctx.queue(.Show)?.queue.ready
+                expect(ready.len() == 1 && ready[0].items.len() == 1 && ready[0].items[0].video.text() == "tt9999901:1:2")
+                expect(ctx.stream_file(t.info_hash.id(), 2)?.complete && !ctx.stream_file(t.info_hash.id(), 0)?.complete)
+                let _ = ctx.edit("delete", SHOW)?
+                let _ = ctx.hub.with { h => h.until("the second episode is gone", { _ => !exists(second) }) }
+                expect(!exists("$root/trash/files/S01E02.mp4"))
+            }) })? })?
+        } })?
+    }
+}
+
 test "queue: a file substituted for a partial download before Remove is not ours to delete" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {

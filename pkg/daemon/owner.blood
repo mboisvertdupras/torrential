@@ -751,7 +751,8 @@ fn Owner.get_existing(mut o: Owner, id: core.TorrentId, get: GetCommand, asked: 
     }
     let i = o.index(id)
     let too_large = match o.jobs[i].record.intent { .Failed { error } => error.code == core.ErrorCode.TooLarge, _ => false }
-    let recheck = o.jobs[i].record.intent is .Done { .. } && o.jobs[i].verify.is_none() && o.lost_files(i)?
+    let missing = if o.jobs[i].record.intent is .Done { .. } && o.jobs[i].verify.is_none() { o.lost_files(i)? } else { [] }
+    let recheck = !missing.is_empty()
     let unchanged = asked is .All || asked == o.jobs[i].record.selection
     if unchanged && cap == o.jobs[i].record.cap && !too_large && !recheck {
         let plan = o.current_plan(i)
@@ -803,7 +804,10 @@ fn Owner.get_existing(mut o: Owner, id: core.TorrentId, get: GetCommand, asked: 
     }
     if reopen { o.jobs[i].record.intent = .Running }
     if recheck || previous.is_some() {
-        o.reconsider(id, plan.wanted, if recheck { o.jobs[i].record.files_verified.clone() } else { .None })
+        // Discarding the pack's resume map says nothing about the other episodes we finished.
+        let kept = plan.wanted.clone()
+        for n in missing { kept[n] = false }
+        o.reconsider(id, kept, .None)
     }
     if previous.is_some() && o.jobs[i].observed.in_engine() { o.order(.Select { id, wanted: plan.wanted.clone() }) }
     o.schedule()
@@ -814,12 +818,12 @@ fn Owner.get_existing(mut o: Owner, id: core.TorrentId, get: GetCommand, asked: 
     core.GetReply { outcome, job: o.view(id), plan: .Some(plan.public(cap)), previous_selection: previous }
 }
 
-/// Whether a selected file of the download at `i` is gone from disk or shorter than the torrent says.
-fn Owner.lost_files(mut o: Owner, i: u64) -> bool needs { std.sys.Clock } fails { core.Error } {
+/// Which selected files of the download at `i` are gone from disk or shorter than the torrent says.
+fn Owner.lost_files(mut o: Owner, i: u64) -> Vec<u64> needs { std.sys.Clock } fails { core.Error } {
     let dir = o.jobs[i].record.dir.clone()
     match o.jobs[i].chosen() {
-        .Some(chosen) => match o.reach.ask(dir, .Lost(chosen))? { .Yes(lost) => lost, _ => fail other_answer() },
-        .None => false,
+        .Some(chosen) => match o.reach.ask(dir, .Lost(chosen))? { .Lost(missing) => missing, _ => fail other_answer() },
+        .None => [],
     }
 }
 
