@@ -45,11 +45,13 @@ struct CopyOf {
     made: bool
     /// Which files the play added. What was selected already is not a rejected trial's to take away.
     added: Vec<u32> = []
-    was_done: Option<i64> = .None
-    was_paused: bool = false
+    before: Option<BeforeTrial> = .None
     restore: bool = false
     pins: Vec<FilePin> = []
 }
+
+@derive(Eq, core.Wire)
+struct BeforeTrial { selection: core.Selection, intent: Intent }
 
 @derive(Copy, Eq, core.Wire)
 struct FilePin { index: u32, device: u64, inode: u64, parent_device: u64, parent_inode: u64, size: u64 }
