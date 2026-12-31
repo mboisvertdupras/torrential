@@ -564,6 +564,14 @@ fn waits_for_room(ctx: Ctx, swarm: daemon.fake.Swarm, s: std.sync.Shared<daemon.
     ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.StorageError, "cannot write") }) }
     let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } })?
     expect(ctx.all_are(["downloading"])[0].id == id)
+    // A quota or a temporary write failure need not change the free-space reading at all.
+    for delay in [250u64, 500] {
+        let start = std.sys.Clock.now()
+        ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.DiskFull, "cannot write") }) }
+        let _ = ctx.until_queue({ q => q.status is .WaitingSpace { .. } })?
+        expect(ctx.all_are(["downloading"])[0].id == id)
+        expect(std.sys.Clock.now() - start >= delay * MS)
+    }
     FakeDisk.set_free(keep - 1)
     ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.DiskFull, "cannot write") }) }
     let _ = ctx.until_queue({ q => q.status is .WaitingSpace { .. } })?
@@ -596,8 +604,10 @@ test "queue: a kept film is its largest selected video, never the sample or an e
 test "queue: unreachable indexes wait, not a failed film or repeated searches" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         let offline = daemon.fake.Source { name: "knaben", after_ms: 0, failure: .Some(.Timeout) }
-        searching(daemon.fake.Search.scripted([], [offline], std.BTreeMap.new()), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+        let film = quick_and_dead()[0]
+        searching(daemon.fake.Search.scripted([listing_of(film, "knaben", .Some(30))], [offline], std.BTreeMap.new()), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
             rigged(0, { root, swarm => serve(root, Setting { retry_second: 60 * MS }, swarm, Exposure {}, { _, ctx => went(try {
+                swarm.publish(film)
                 let _ = ctx.edit("add", NIGHT)?
                 let at = std.sys.Clock.now()
                 for n in 1..4u64 {
@@ -606,6 +616,13 @@ test "queue: unreachable indexes wait, not a failed film or repeated searches" {
                     if n > 1 { expect(now - at >= (n - 1) * 300 * MS - 50 * MS) }
                     at = now
                 }
+                s.with { x => x.recover() }
+                let id = ctx.all_are(["downloading"])[0].id
+                ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.StorageError, "cannot write") }) }
+                let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } || q.status is .Idle })?
+                expect(ctx.all_are(["downloading"])[0].id == id)
+                swarm.set_rate(GI)
+                let _ = ctx.ready(1)?
             }) })? })?
         } })?
     }

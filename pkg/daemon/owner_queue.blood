@@ -8,7 +8,9 @@ struct Runner {
     verified: u64 = 0
     advancing: Option<u64> = .None
     retry: u64 = 0
-    delay: u64 = 0
+    network_delay: u64 = 0
+    write_delay: u64 = 0
+    full_delay: u64 = 0
     stalled: bool = false
     /// Consecutive items without data. Unlike the delay for one unreachable index, the round spans changes of head.
     failures: Vec<core.VideoRef> = []
@@ -96,7 +98,9 @@ fn Owner.commit_queue(mut o: Owner, move next: Lineup) needs { Owning } fails { 
     if changed { o.runner.stalled = false }
     if changed || paused && o.line.settings.head.is_some() {
         o.runner.retry = 0
-        o.runner.delay = 0
+        o.runner.network_delay = 0
+        o.runner.write_delay = 0
+        o.runner.full_delay = 0
     }
     if changed || paused { o.interrupt() }
     if stop is .Some(id) { o.pause([id], .None) }

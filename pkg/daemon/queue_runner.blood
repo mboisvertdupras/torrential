@@ -78,8 +78,7 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
             // A failed update can reopen this same engine. Only shutdown cancels the runner.
             .DaemonUnavailable => return .Sleep(.Some(SECOND)),
             .DiskFull => o.full(error)?,
-            .StorageError => o.storage_failure(error)?,
-            .ProvidersUnavailable | .NetworkUnavailable | .FetchFailed => o.back_off()?,
+            .StorageError | .ProvidersUnavailable | .NetworkUnavailable | .FetchFailed => o.back_off(error)?,
             _ => o.failed_item(error, no_data)?,
         }
         return .Sleep(.Some(0))
@@ -125,7 +124,7 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
         if o.jobs[i].record.intent.clone() is .Failed { error } {
             if error.code == core.ErrorCode.DiskFull { o.full(error)?; return .Sleep(.Some(SECOND)) }
             if error.code == core.ErrorCode.StorageError {
-                if retrying { let _ = o.resume(.Some([d.id]))? } else { o.storage_failure(error)? }
+                if retrying { let _ = o.resume(.Some([d.id]))? } else { o.back_off(error)? }
                 return .Sleep(.Some(0))
             }
         }
@@ -176,17 +175,19 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
     })
 }
 
-fn Owner.back_off(mut o: Owner) needs { Owning } fails { core.Error } {
-    o.runner.advancing = .None
-    o.runner.delay = std.num.clamp<u64>(2 * o.runner.delay, 5 * o.config.retry_second, 300 * o.config.retry_second)
-    o.runner.retry = std.sys.Clock.now() + o.runner.delay
-    o.commit_queue(o.line.clone())?
+fn retry_later(mut seconds: u64, second: u64) -> u64 needs { std.sys.Clock } {
+    seconds = std.num.clamp<u64>(2 * seconds, 5, 300)
+    std.sys.Clock.now() + seconds * second
 }
 
-/// Keep the partial file and its source. After waits of 5, 10 and 20 seconds, report the disk error itself.
-fn Owner.storage_failure(mut o: Owner, error: core.Error) needs { Owning } fails { core.Error } {
-    if o.runner.delay >= 20 * o.config.retry_second { o.failed_item(error, false)? }
-    else { o.back_off()? }
+/// Keep the partial file and its source. Only write errors count towards the three waits before reporting one.
+fn Owner.back_off(mut o: Owner, error: core.Error) needs { Owning } fails { core.Error } {
+    o.runner.advancing = .None
+    if error.code == core.ErrorCode.StorageError {
+        if o.runner.write_delay >= 20 { o.failed_item(error, false)?; return }
+        o.runner.retry = retry_later(mut o.runner.write_delay, o.config.retry_second)
+    } else { o.runner.retry = retry_later(mut o.runner.network_delay, o.config.retry_second) }
+    o.commit_queue(o.line.clone())?
 }
 
 /// In seconds. A run of empty swarms may be a network outage, but only after every waiting video has had its turn.
@@ -263,8 +264,11 @@ fn Owner.full(mut o: Owner, e: core.Error) needs { Owning } fails { core.Error }
         let dir = o.queue_dir()
         match o.space(dir) {
             .Some(s) => {
-                o.runner.space = .Some(core.QueueSpace { free: s.free, keep: reserve(s.total) })
-                std.num.max<u64>(reserve(s.total), s.free + 1)
+                let keep = reserve(s.total)
+                o.runner.space = .Some(core.QueueSpace { free: s.free, keep })
+                // A quota can clear without the disk's free count ever going up.
+                if s.free >= keep { o.runner.retry = retry_later(mut o.runner.full_delay, o.config.retry_second) }
+                keep
             },
             .None => reserve(0),
         }
