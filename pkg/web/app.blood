@@ -361,7 +361,8 @@ fn arrive(mut a: App) needs { Page } {
         a.remote_arrived()
         return
     }
-    if route.is_player() && !a.route.is_player() {
+    let opening = route.is_player() && !a.route.is_player()
+    if opening {
         a.clear(a.fading)
         a.fading = .None
     } else if !route.is_player() && a.route.is_player() {
@@ -389,6 +390,10 @@ fn arrive(mut a: App) needs { Page } {
     a.jobs_stop()
     a.route = route
     mounted(mut a)
+    // Search and download straight away, but let the page finish moving before starting the decoder.
+    if opening && !web.js.media("(prefers-reduced-motion: reduce)") {
+        a.player.opening = a.after(420.0, .Player(.Opened))
+    }
     let search = history().get("state").get("search")
     if search.exists() && !a.home.open {
         a.home.open = true

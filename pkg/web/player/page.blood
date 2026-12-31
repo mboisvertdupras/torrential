@@ -82,6 +82,7 @@ struct Prime {
 pub enum Primed { Answered, Chunk, Broke, Slow }
 
 pub enum PlayerMsg {
+    Opened,
     Began { turn: u32 },
     /// What this browser decodes is known, which the engine ranks sources by.
     Ask { errand: Errand, turn: u32 },
@@ -101,6 +102,7 @@ pub enum PlayerMsg {
 }
 
 pub struct Player {
+    opening: Option<Timer> = .None
     /// Counts Try agains, which start the page over.
     round: u32 = 0
     /// A release to play instead of letting the engine choose.
@@ -156,7 +158,7 @@ fn App.player_open(mut a: App, source: Option<str>) needs { Page } {
     for part in old.parts { if part.exists() { part.release() } }
     if old.native.exists() { old.native.release() }
     a.player = Player {
-        round: old.round + 1, source: source.clone(), chosen: source.clone(), tab: old.tab, frames: old.frames, coming: old.coming,
+        round: old.round + 1, opening: old.opening, source: source.clone(), chosen: source.clone(), tab: old.tab, frames: old.frames, coming: old.coming,
     }
     a.stream_drop(.Player)
     let turn = a.errand_start(.Open)
@@ -179,6 +181,7 @@ fn App.player_open(mut a: App, source: Option<str>) needs { Page } {
 }
 
 pub fn App.player_leave(mut a: App) needs { Page } {
+    a.clear(a.player.opening)
     a.stage_leave()
     a.errands_leave()
     for part in a.player.parts.clone() { if part.exists() { part.release() } }
@@ -849,7 +852,11 @@ pub fn App.player_settle(mut a: App) needs { Page } {
 /// A key was pressed anywhere. Until the video plays, only Back does something, and a TV's browser is kept from also
 /// going back a page by itself.
 pub fn App.player_key(mut a: App, ev: web.js.Val) needs { Page } {
-    if a.stage.on {
+    if ev.get("key").to_text() == "Tab" {
+        player_tab(ev)
+        return
+    }
+    if a.player.video.exists() {
         a.stage_key(ev)
         return
     }
@@ -861,6 +868,7 @@ pub fn App.player_key(mut a: App, ev: web.js.Val) needs { Page } {
 
 pub fn App.player_heard(mut a: App, move m: PlayerMsg, ev: web.js.Val, reply: web.api.Reply) needs { Page } {
     match move m {
+        .Opened => a.player.opening = .None,
         .Began { turn } => {
             if turn != a.player.coming[0].turn { return }
             match (try reply.read<web.api.PlayInfo>()) {

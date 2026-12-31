@@ -118,7 +118,7 @@ pub fn player_view(a: App) -> web.dom.Node needs { Page } {
     let show = play && !cover && a.controls_shown()
     let heading = a.heading()
     let video = none()
-    if a.player.current is .Some(current) {
+    if a.player.opening.is_none() && a.player.current is .Some(current) {
         let attrs: Vec<web.dom.Attr> = [on(event, a.on_stage(.Video)) for event in VIDEO_EVENTS]
         attrs.append_move([set("playsinline", ""), set_if(!current.poster.is_empty(), "poster", current.poster), ready(a.on_stage(.Shown(.Video)))])
         video = el("video", "", attrs, []).keyed("${a.player.round}")

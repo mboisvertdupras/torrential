@@ -3,6 +3,7 @@ html[data-playing] { overflow: hidden; }
 html[data-playing] body { padding-right: var(--bar, 0); }
 html[data-playing] :is(#stage, #scrim, #top) { right: var(--bar, 0); }
 html[data-playing=covered] :is(#stage, #scrim, #root) { visibility: hidden; }
+body:has(> #player:not([data-on])) #root { min-height: var(--return-height, 0); overflow-anchor: none; }
 
 #player { --side: max(clamp(16px, 3vw, 56px), env(safe-area-inset-left), env(safe-area-inset-right)); --base: 340px; --veil: rgb(12 10 8); position: fixed; inset: 0; z-index: 10; overflow: hidden; color: var(--soft); user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 /* Measure the opener before the first layout of the player, and never scroll a moving sheet into view. */
@@ -29,7 +30,7 @@ html[data-playing=covered] :is(#stage, #scrim, #root) { visibility: hidden; }
 [data-from=card]:not([data-on]) :is(.p-back, .p-cover) { opacity: 0; }
 .p-art { left: 50%; top: calc(28% - .33%); width: max(101.5vw, 180.45vh); aspect-ratio: 16 / 9; margin-left: min(-50.75vw, -90.225vh); margin-top: min(-15.98625vw, -28.420875vh); transition: transform 460ms var(--ease-drawer), opacity 700ms ease, visibility 0s 700ms; opacity: 0; visibility: hidden; }
 #player video, .p-still { transition: transform 380ms var(--ease-drawer), opacity 140ms ease; }
-.p-art img:not([src]), #player[data-on] .p-still { display: none; }
+.p-art img:not([src]) { display: none; }
 .p-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 28%; }
 .p-art .from { transition: opacity 420ms ease 60ms; }
 [data-on] .p-art .from { opacity: 0; }

@@ -56,11 +56,12 @@ fn twentieth(share: f64) -> f64 { web.text.round(clamp(share) * 100.0 * 20.0) / 
 fn App.bar_frame(mut a: App, time: f64) needs { Page } {
     let length = a.stage.length() ?? 0.0
     let down = a.stage.remaining && length > 0.0
-    let left = if down { std.f64.max(0.0, length - time) } else { length }
-    let reads = (std.f64.floor(time), down)
+    let second = std.f64.floor(time)
+    let reads = (second, down)
     if reads.0 != a.stage.drawn_clock.0 || down != a.stage.drawn_clock.1 {
         a.stage.drawn_clock = reads
-        let shown = if length <= 0.0 { "–:––" } else if down { "−${web.format.clock(left)}" } else { web.format.clock(left) }
+        let left = std.f64.max(0.0, length - second)
+        let shown = if length <= 0.0 { "–:––" } else if down { "−${web.format.clock(left)}" } else { web.format.clock(length) }
         a.player.parts[Part.Clock.at()].set_text("textContent", web.format.clock(time))
         a.player.parts[Part.ClockToo.at()].set_text("textContent", shown)
     }
@@ -87,7 +88,6 @@ fn App.bar_frame(mut a: App, time: f64) needs { Page } {
         let painted = paint([Range { from: r.0, to: r.1, color: "rgb(255 255 255 / 0.5)" } for r in a.stage.buffered])
         a.player.parts[Part.Buffered.at()].set_text("background", painted)
     }
-    let second = std.f64.floor(time)
     if second != a.stage.drawn_second {
         a.stage.drawn_second = second
         bar.set_attribute("aria-valuenow", web.text.number(second))

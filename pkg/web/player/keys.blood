@@ -91,7 +91,7 @@ pub fn Press.of(event: web.js.Val) -> Press needs { web.js.Js } {
         held: event.get("metaKey").truthy() || event.get("ctrlKey").truthy() || event.get("altKey").truthy(),
         in_text: inside && target.within("input, textarea, [contenteditable]"),
         in_control: inside && target.within("[role=menu], input, select, textarea, [contenteditable]"),
-        on_button: inside && target.within("button, a"),
+        on_button: inside && target.within("button, a, summary"),
     }
 }
 

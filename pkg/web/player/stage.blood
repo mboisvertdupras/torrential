@@ -831,7 +831,7 @@ fn App.stage_frame(mut a: App, now: f64) needs { Page } {
     let v = a.player.video
     if !v.exists() { return }
     let own = playhead(v)
-    a.bar_frame(a.stage.scrub ?? own)
+    if a.controls_shown() { a.bar_frame(a.stage.scrub ?? own) }
     let next = credits(a.stage.credits, own, a.stage.length() ?? 0.0)
     if next != a.stage.credits {
         a.stage.credits = next
