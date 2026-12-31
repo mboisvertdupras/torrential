@@ -856,3 +856,54 @@ test "queue: removing a partial episode leaves files selected by get downloading
         } })?
     }
 }
+
+/// A finished `get <title>` of `single()` as the queue kept it before the catalog filled its card in.
+fn saved_raw_card(root: str) needs { std.sys.Fs, std.sys.Clock } fails { core.Error } {
+    let t = single()
+    let id = t.info_hash.id()
+    let title = core.TitleId.parse("tt9999901")?
+    let episode = core.Episode { season: 1, episode: 1 }
+    let record = JobRecord {
+        id, info_hash: t.info_hash, name: .Some(t.name.clone()), dir: host.native("$root/downloads"), selection: .All,
+        cap: daemon.admission.Cap { bytes: 800 * MI, from_setup: false }, magnet: .None, added_at: 0, intent: .Done { finished_at: 1 },
+        verified: 0, piece_map: .None, files_verified: .None,
+        title: .Some(Linked { link: core.TitleLink { title: title.clone(), span: .Episode(episode), release: .None }, played: true }), home: .Folder,
+    }
+    let raw = core.TitleCard { id: title.clone(), kind: .Series, name: t.name.clone(), year: .None, rating: .None }
+    let q = Batch {
+        card: raw,
+        items: [Queued {
+            video: core.VideoRef { title: title.clone(), episode: .Some(episode) }, name: .None, estimate: 800 * MI, player: .External,
+            download: .Some(CopyOf { id, files: [0], size: 800 * MI, made: false }), finished: .Some(1),
+        }],
+    }
+    let db = Db.connect("$root/state.db")?
+    let store = Store.open(db)?
+    defer store.close()
+    store.insert(record, .Some(t.metainfo()?.bytes), 0)?
+    store.save_queue(Lineup {}, Lineup { batches: [q] })?
+}
+
+fn raw_card_filled(root: str, swarm: daemon.fake.Swarm) needs { Served } fails { core.Error } {
+    saved_raw_card(root)?
+    serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+        let q = ctx.queue(.Show)?.queue
+        expect(q.ready.len() == 1 && q.ready[0].title.name == "Harbor Lights")
+        expect(q.ready[0].title.year == Option.Some(2019) && q.ready[0].title.rating == Option.Some(8.1))
+        expect(q.ready[0].items[0].video.text() == "tt9999901:1:1" && q.ready[0].items[0].name == Option.Some("Pilot"))
+    }) })?
+    let db = Db.connect("$root/state.db")?
+    let store = Store.open(db)?
+    defer store.close()
+    let line = store.queue()?
+    expect(line.batches.len() == 1 && line.batches[0].card.name == "Harbor Lights" && line.batches[0].items[0].name == Option.Some("Pilot"))
+    expect(line.batches[0].items[0].finished == Option.Some(1) && line.batches[0].items[0].download.is_some())
+}
+
+test "queue: a saved card from an old title download takes the catalog's name and episode" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(daemon.fake.Search.new([]), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => raw_card_filled(root, swarm)? })?
+        } })?
+    }
+}

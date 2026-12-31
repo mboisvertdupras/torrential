@@ -172,6 +172,21 @@ pub enum QueueEdit {
     Move { title: core.TitleId, to: u64 },
     Pause(bool),
     Retry(core.TitleId),
+    /// The catalog's details for a title whose card was saved before it was known, as the owner saves them.
+    Details(Vec<core.TitleDetails>),
+}
+
+/// The name of `episode` in `details`, as the catalog lists it.
+fn episode_name(details: core.TitleDetails, episode: core.Episode) -> Option<str> {
+    for s in details.seasons { for info in s.episodes { if info.episode == episode { return info.name.clone() } } }
+    .None
+}
+
+fn Batch.learn(mut b: Batch, details: core.TitleDetails) {
+    b.card = details.card.clone()
+    for q in mut b.items {
+        if q.name.is_none() && q.video.episode is .Some(e) { q.name = episode_name(details, e) }
+    }
 }
 
 fn Lineup.add(mut l: Lineup, a: Addition) -> u64 {
@@ -229,6 +244,9 @@ fn Lineup.edit(mut l: Lineup, edit: QueueEdit, now: i64, undo_ms: i64, mut reply
         .Retry(title) => {
             let i = l.at(title) ?? fail core.Error.new(.NotFound, "that title is not in the queue")
             for q in mut l.batches[i].items { q.retry() }
+        },
+        .Details(details) => for d in details {
+            if l.at(d.card.id) is .Some(i) { l.batches[i].learn(d) }
         },
         .Remove { title, videos, ready } => {
             if title.is_some() == !videos.is_empty() { fail core.Error.new(.Usage, "give a title or a list of videos") }
