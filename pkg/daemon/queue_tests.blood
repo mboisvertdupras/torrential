@@ -586,7 +586,7 @@ fn waits_for_room(ctx: Ctx, swarm: daemon.fake.Swarm, s: std.sync.Shared<daemon.
     FakeDisk.set_free(plenty().free)
     let _ = ctx.all_are(["downloading"])
     ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.StorageError, "cannot write") }) }
-    let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } })?
+    let _ = ctx.until_queue({ q => q.status is .Retrying { .. } })?
     expect(ctx.all_are(["downloading"])[0].id == id)
     // A quota or a temporary write failure need not change the free-space reading at all.
     for delay in [250u64, 500] {
@@ -643,7 +643,7 @@ test "queue: unreachable indexes wait, not a failed film or repeated searches" {
                 s.with { x => x.recover() }
                 let id = ctx.all_are(["downloading"])[0].id
                 ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.StorageError, "cannot write") }) }
-                let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } || q.status is .Idle })?
+                let _ = ctx.until_queue({ q => q.status is .Retrying { .. } || q.status is .Idle })?
                 expect(ctx.all_are(["downloading"])[0].id == id)
                 swarm.set_rate(GI)
                 let _ = ctx.ready(1)?
@@ -793,7 +793,9 @@ test "queue: with nothing left to try, two dead episodes keep their errors until
             rigged(0, { root, swarm => serve(root, Setting { retry_second: 5 * MS }, swarm, Exposure {}, { r, ctx => went(try {
                 let _ = ctx.edit("add", ONE)?
                 let _ = ctx.edit("add", TWO)?
-                let q = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } })?
+                let q = ctx.until_queue({ q => q.status is .Retrying { .. } })?
+                let now = daemon.log.now()
+                expect(q.status is .Retrying { at } && at >= now && at <= now + 2)
                 expect(q.titles[0].items.len() == 2 && q.titles[0].items.all({ i => i.state is .Failed && i.error.is_some() }))
                 swarm.publish(small_pack())
                 let _ = ctx.all_are(["downloading"])
@@ -812,7 +814,7 @@ test "queue: three longer waits for dead episodes, then only a retry by hand sta
                 let _ = ctx.edit("add", ONE)?
                 let _ = ctx.edit("add", TWO)?
                 for n in 1..4u64 {
-                    let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } && s.with({ x => x.searches() }) == 2 * n })?
+                    let _ = ctx.until_queue({ q => q.status is .Retrying { .. } && s.with({ x => x.searches() }) == 2 * n })?
                     let at = std.sys.Clock.now()
                     let _ = ctx.until_queue({ _ => s.with({ x => x.searches() }) > 2 * n })?
                     let waits: [u64; 3] = [60, 300, 1800]

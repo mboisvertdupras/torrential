@@ -72,7 +72,7 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
     if o.line.settings.head.is_none() { return o.retry_failures(now)? }
     if now < o.runner.retry { return .Sleep(.Some(o.runner.retry - now)) }
     let retrying = o.runner.retry != 0
-    if retrying { o.runner.retry = 0; o.commit_queue(o.line.clone())? }
+    if retrying { o.runner.retry = 0; o.runner.retry_at = .None; o.commit_queue(o.line.clone())? }
     if sample is .Failed { turn, error, no_data } && turn == o.runner.turn && o.runner.job.is_none() {
         match error.code {
             // A failed update can reopen this same engine. Only shutdown cancels the runner.
@@ -175,9 +175,15 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
     })
 }
 
-fn retry_later(mut seconds: u64, second: u64) -> u64 needs { std.sys.Clock } {
+fn backoff(mut seconds: u64, second: u64) -> u64 {
     seconds = std.num.clamp<u64>(2 * seconds, 5, 300)
-    std.sys.Clock.now() + seconds * second
+    seconds * second
+}
+
+/// Sleep by the monotonic clock, but give every screen the same wall-clock deadline.
+fn Runner.retry_in(mut r: Runner, delay: u64) needs { std.sys.Clock } {
+    r.retry = std.sys.Clock.now() + delay
+    r.retry_at = .Some(daemon.log.now() + ((delay + SECOND - 1) / SECOND).to_i64())
 }
 
 /// Keep the partial file and its source. Only write errors count towards the three waits before reporting one.
@@ -185,8 +191,9 @@ fn Owner.back_off(mut o: Owner, error: core.Error) needs { Owning } fails { core
     o.runner.advancing = .None
     if error.code == core.ErrorCode.StorageError {
         if o.runner.write_delay >= 20 { o.failed_item(error, false)?; return }
-        o.runner.retry = retry_later(mut o.runner.write_delay, o.config.retry_second)
-    } else { o.runner.retry = retry_later(mut o.runner.network_delay, o.config.retry_second) }
+        let delay = backoff(mut o.runner.write_delay, o.config.retry_second)
+        o.runner.retry_in(delay)
+    } else { o.runner.retry = std.sys.Clock.now() + backoff(mut o.runner.network_delay, o.config.retry_second) }
     o.commit_queue(o.line.clone())?
 }
 
@@ -198,7 +205,11 @@ fn Runner.retry_after(r: Runner) -> Option<u64> {
 
 fn Owner.retry_failures(mut o: Owner, now: u64) -> NextItem needs { Owning } fails { core.Error } {
     let after = o.runner.retry_after() ?? return .Sleep(.None)
-    if o.runner.retry == 0 { o.runner.retry = now + after * o.config.retry_second }
+    if o.runner.retry == 0 {
+        o.runner.retry_in(after * o.config.retry_second)
+        // The failure may already have reached a browser before the timer was set.
+        o.commit_queue(o.line.clone())?
+    }
     if now < o.runner.retry { return .Sleep(.Some(o.runner.retry - now)) }
     let next = o.line.clone()
     for video in o.runner.failures {
@@ -267,7 +278,7 @@ fn Owner.full(mut o: Owner, e: core.Error) needs { Owning } fails { core.Error }
                 let keep = reserve(s.total)
                 o.runner.space = .Some(core.QueueSpace { free: s.free, keep })
                 // A quota can clear without the disk's free count ever going up.
-                if s.free >= keep { o.runner.retry = retry_later(mut o.runner.full_delay, o.config.retry_second) }
+                if s.free >= keep { o.runner.retry = std.sys.Clock.now() + backoff(mut o.runner.full_delay, o.config.retry_second) }
                 keep
             },
             .None => reserve(0),

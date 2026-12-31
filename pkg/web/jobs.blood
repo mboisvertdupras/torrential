@@ -137,6 +137,10 @@ pub fn App.jobs_heard(mut a: App, m: JobsMsg, ev: web.js.Val) needs { Page } {
                 if a.jobs.link != Link.Live { a.quiet = false; a.link_is(.Live) }
                 // A failed read of an idle queue has no progress events to retry it.
                 if !a.route.is_player() { a.queue_read() }
+                if a.route is .Downloads && a.queue.shown.status is .Retrying { at } {
+                    let line = web.js.find("#retry-at")
+                    if line.exists() { line.get("firstChild").set_text("data", retry_words(at)) }
+                }
             },
             _ => {}
         },

@@ -36,6 +36,7 @@ fn downloading(a: App, item: core.QueueItem) -> str {
     let state = if q.shown.paused { "Paused" } else {
         match q.shown.status {
             .WaitingNetwork { interface } => if interface is .Some(name) && !name.is_empty() { "Waiting for $name" } else { "Trying again shortly" },
+            .Retrying { .. } => "Trying again shortly",
             .WaitingSpace { .. } => "Waiting for disk space",
             .Paused => "Paused",
             .Downloading { video } => if q.progress is .Some(p) && p.video == video && video == item.video && item.job == .Some(p.job) {
@@ -191,9 +192,15 @@ fn ready_card(t: core.ReadyTitle) -> web.dom.Node needs { Page } {
     ]).keyed(id)
 }
 
-fn failures(titles: Vec<core.QueueTitle>) -> web.dom.Node needs { Page } {
+fn retry_words(at: i64) -> str needs { Browser } {
+    let seconds = at.to_f64() - web.Browser.now()
+    if seconds < 30.0 { return "torrential will try again shortly." }
+    "Automatic retry in about ${web.format.count(std.f64.round(seconds / 60.0).to_u64(), "minute")}."
+}
+
+fn failures(q: QueueBook) -> web.dom.Node needs { Page } {
     let rows: Vec<web.dom.Node> = []
-    for t in titles {
+    for t in q.shown.titles {
         let reasons: Vec<web.dom.Node> = []
         for i in t.items {
             if i.state != .Failed { continue }
@@ -211,7 +218,14 @@ fn failures(titles: Vec<core.QueueTitle>) -> web.dom.Node needs { Page } {
             },
         ]).keyed(id))
     }
-    if rows.is_empty() { none() } else { box("section", "failures", [say("h2", "", "Failed downloads"), div("", rows)]) }
+    if rows.is_empty() { return none() }
+    box("section", "failures", [
+        say("h2", "", "Failed downloads"),
+        if q.order.is_empty() && q.shown.status is .Retrying { at } {
+            el("p", "then", [set("id", "retry-at")], [txt(retry_words(at))])
+        } else { none() },
+        div("", rows),
+    ])
 }
 
 fn lineup(a: App) -> web.dom.Node needs { Page } {
@@ -225,9 +239,10 @@ fn lineup(a: App) -> web.dom.Node needs { Page } {
             if q.space is .Some(s) { el("p", "", [set("id", "disk")], [txt("${disk_size(s.free)} free")]) } else { none() },
         ]),
         disk_alert(a),
-        if order.is_empty() { say("p", "dl-empty", empty) } else { now_card(a, q.titles[order[0]]) },
+        if !order.is_empty() { now_card(a, q.titles[order[0]]) }
+        else if q.titles.is_empty() { say("p", "dl-empty", empty) } else { none() },
         if order.is_empty() { none() } else { up_next(q.titles, order) },
-        failures(q.titles),
+        failures(a.queue),
         row("Ready to watch", [ready_card(t) for t in q.ready if !t.items.is_empty()], none(), "ready"),
     ])
 }

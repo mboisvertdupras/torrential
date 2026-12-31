@@ -541,6 +541,7 @@ impl Wire for core.QueueStatus {
             "downloading" => .Downloading { video: need(mut r, v, "video") },
             "waiting_space" => .WaitingSpace { missing: need(mut r, v, "missing"), since: need(mut r, v, "since") },
             "waiting_network" => .WaitingNetwork { interface: maybe(mut r, v, "interface") },
+            "retrying" => .Retrying { at: need(mut r, v, "at") },
             _ => { r.bad = true; .Idle },
         }
     }

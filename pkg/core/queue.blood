@@ -30,6 +30,8 @@ pub enum QueueStatus {
     Paused,
     WaitingSpace { missing: u64, since: i64 },
     WaitingNetwork { interface: Option<str> },
+    /// Unix seconds. The engine will retry failed titles or a failed write itself.
+    Retrying { at: i64 },
 }
 
 @derive(Copy, Eq, Show, core.Wire)

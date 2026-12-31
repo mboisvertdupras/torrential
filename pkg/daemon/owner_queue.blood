@@ -8,6 +8,7 @@ struct Runner {
     verified: u64 = 0
     advancing: Option<u64> = .None
     retry: u64 = 0
+    retry_at: Option<i64> = .None
     network_delay: u64 = 0
     write_delay: u64 = 0
     full_delay: u64 = 0
@@ -38,12 +39,15 @@ fn Owner.interrupt(mut o: Owner) {
 
 fn Owner.queue_status(o: Owner) -> core.QueueStatus {
     if o.line.settings.paused { return .Paused }
-    if o.line.settings.head.is_none() && o.runner.retry_after().is_some() { return .WaitingNetwork { interface: o.waiting_for.clone() } }
+    if o.line.settings.head.is_none() && o.runner.retry_after().is_some() && o.runner.retry_at is .Some(at) {
+        return .Retrying { at }
+    }
     let video = o.line.settings.head.clone() ?? return .Idle
     if o.line.settings.full is .Some(f) {
         let free = match o.runner.space { .Some(s) => s.free, .None => 0 }
         return .WaitingSpace { missing: std.num.max<u64>(1, less(f.required, free)), since: f.since }
     }
+    if o.waiting_for.is_none() && o.runner.retry_at is .Some(at) { return .Retrying { at } }
     if o.waiting_for.is_some() || o.runner.retry != 0 { return .WaitingNetwork { interface: o.waiting_for.clone() } }
     if o.runner.job.is_some() { .Downloading { video } } else { .Finding { video } }
 }
@@ -104,6 +108,7 @@ fn Owner.commit_queue(mut o: Owner, move next: Lineup) needs { Owning } fails { 
     if changed { o.runner.stalled = false }
     if changed || paused && o.line.settings.head.is_some() {
         o.runner.retry = 0
+        o.runner.retry_at = .None
         o.runner.network_delay = 0
         o.runner.write_delay = 0
         o.runner.full_delay = 0
