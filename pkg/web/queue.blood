@@ -107,9 +107,17 @@ fn includes(number: u32, season: Option<u32>) -> bool {
     match season { .Some(n) => number == n, .None => number != 0 }
 }
 
+fn QueueBook.estimate(q: QueueBook, d: core.TitleDetails) -> u64 {
+    let queued: [core.QueueItem] = []
+    let ready: [core.ReadyItem] = []
+    if q.shown.titles.find_index({ t => t.title.id == d.card.id }) is .Some(i) { queued = q.shown.titles[i].items.view_of() }
+    if q.shown.ready.find_index({ t => t.title.id == d.card.id }) is .Some(i) { ready = q.shown.ready[i].items.view_of() }
+    core.episode_size(queued, ready) ?? (d.runtime_min ?? 0).to_u64() * 27_000_000
+}
+
 fn QueueBook.add(mut q: QueueBook, d: core.TitleDetails, season: Option<u32>, episode: Option<u32>) {
     let more: Vec<core.QueueItem> = []
-    let estimate = (d.runtime_min ?? 0).to_u64() * 27_000_000
+    let estimate = q.estimate(d)
     if d.card.kind == .Film && q.mark(d.card.id.text()) == .New {
         more.push(waiting_item(core.VideoRef { title: d.card.id.clone(), episode: .None }, .None, estimate))
     }

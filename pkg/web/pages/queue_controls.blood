@@ -67,6 +67,7 @@ fn series_download(a: App, d: core.TitleDetails, number: u32) -> web.dom.Node ne
         } else { state = "ready"; label = "Downloaded"; icon = READY_ICON }
     }
     if a.title.menu {
+        let estimate = a.queue.estimate(d)
         for season in [Option.Some(number), .None] {
             let name = if season.is_some() { web.words.season_name(number) } else { "Whole series" }
             let (total, n) = if season.is_some() { shown } else { whole }
@@ -77,8 +78,8 @@ fn series_download(a: App, d: core.TitleDetails, number: u32) -> web.dom.Node ne
                 else if n == 0 { "Already downloaded or queued" }
                 else {
                     let count = web.format.count(n, if n < total { "more episode" } else { "episode" })
-                    let size = (d.runtime_min ?? 0).to_u64() * 27_000_000 * n
-                    if size == 0 { count } else { "$count · about ${gigabytes(size)}" }
+                    let size = estimate * n
+                    if size == 0 { count } else { "$count · about ${disk_size(size)}" }
                 }
             choices.push(press("", editing(.Add { id: d.card.id.text(), season, episode: .None }), [
                 disabled(n == 0), set("role", "menuitem"),

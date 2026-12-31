@@ -61,6 +61,18 @@ pub struct ReadyTitle { pub title: TitleCard, pub items: Vec<ReadyItem> }
 @derive(Eq, Show, core.Wire)
 pub struct ReadyItem { pub video: VideoRef, pub name: Option<str>, pub size: u64, pub job: TorrentId }
 
+/// The known files of one series are a better guide than its running time. Never average estimates.
+pub fn episode_size(queued: [QueueItem], ready: [ReadyItem]) -> Option<u64> {
+    let (bytes, count) = (0u64, 0u64)
+    for i in queued {
+        if i.video.episode.is_some() && i.size is .Some(n) { bytes += n; count += 1 }
+    }
+    for i in ready {
+        if i.video.episode.is_some() { bytes += i.size; count += 1 }
+    }
+    if count == 0 { .None } else { .Some(bytes / count) }
+}
+
 @derive(Eq, Show, core.Wire)
 pub struct QueueProgress {
     pub video: VideoRef

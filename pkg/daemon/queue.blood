@@ -297,7 +297,12 @@ fn Lineup.snapshot(l: Lineup, status: core.QueueStatus, space: Option<core.Queue
                 size, verified: if active { verified } else { q.verified }, job: q.job(),
             })
         }
-        if !items.is_empty() { titles.push(core.QueueTitle { title: b.card.clone(), items }) }
+        if !items.is_empty() {
+            if core.episode_size(items, done) is .Some(mean) {
+                for item in mut items { if item.size.is_none() { item.estimate = mean } }
+            }
+            titles.push(core.QueueTitle { title: b.card.clone(), items })
+        }
         if !done.is_empty() { ready.push((latest, core.ReadyTitle { title: b.card.clone(), items: done })) }
     }
     ready.sort_by { a, b => b.0.cmp(a.0) }
