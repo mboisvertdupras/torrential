@@ -177,7 +177,9 @@ fn update(mut a: App, move msg: Msg, ev: web.js.Val, move reply: web.api.Reply) 
     if !stands_apart(msg) { a.turn += 1 }
     match move msg {
         .Net { id, stage } => {
-            for next in move a.net.step(mut a.slots, id, stage, ev) {
+            let messages = a.net.step(mut a.slots, id, stage, ev)
+            if messages.is_empty() { a.quiet = true }
+            for next in move messages {
                 let (then, said) = move next
                 if said is .Answer { status, .. } { leave_if_unpaired(status) }
                 update(mut a, move then, ev, move said)

@@ -76,10 +76,12 @@ fn Jobs.sort(mut s: Jobs) {
     s.turns = [s.turn for _ in s.all]
 }
 
-/// Takes in what the engine said about one download. One that stays where it was costs the others nothing.
-fn Jobs.put(mut s: Jobs, move job: core.Job) {
+/// Takes in what the engine said about one download. Answers whether the count in the header changed.
+fn Jobs.put(mut s: Jobs, move job: core.Job) -> bool {
+    let active = is_active(job)
     match s.all.find_index({ j => j.id == job.id }) {
         .Some(at) => {
+            let was_active = is_active(s.all[at])
             let stays = s.all[at].added_at == job.added_at
             s.all[at] = job
             if stays {
@@ -88,10 +90,12 @@ fn Jobs.put(mut s: Jobs, move job: core.Job) {
             } else {
                 s.sort()
             }
+            active != was_active
         }
         .None => {
             s.all.push(job)
             s.sort()
+            active
         }
     }
 }
@@ -107,8 +111,8 @@ pub fn App.jobs_heard(mut a: App, m: JobsMsg, ev: web.js.Val) needs { Page } {
                 a.link_is(.Live)
             }
             .Some(.Job { job }) => {
-                a.jobs.put(job)
-                a.quiet = false
+                let changed = a.jobs.put(job)
+                a.quiet = !changed && a.jobs.link == Link.Live && (a.route is .Home { .. } | .Title { .. })
                 a.link_is(.Live)
             }
             .Some(.Removed { id }) => {

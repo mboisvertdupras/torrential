@@ -251,6 +251,7 @@ async function createStage(el, want) {
   }
   const frame = now => {
     const dt = Math.min(50, now - last || 16); last = now; raf = 0
+    if (el.style.visibility === 'hidden') return
     const near = (from, to, k) => Math.abs(to - from) < .0006 ? to : from + (to - from) * (1 - Math.exp(-dt / k))
     t = t < 1 ? clamp((now - started) / (reduce.matches ? 200 : DISSOLVE)) : 1
     blur = near(blur, blurTo, tau); px = near(px, pxTo, 260); py = near(py, pyTo, 260)
