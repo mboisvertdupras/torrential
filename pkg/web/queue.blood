@@ -91,8 +91,11 @@ fn QueueBook.received(mut q: QueueBook, move snapshot: core.Queue) {
 }
 
 fn QueueBook.owns(q: QueueBook, id: core.TorrentId) -> bool {
-    if q.jobs.contains(id) { return true }
+    if q.jobs.contains(id) || q.shown.leaving.contains(id) { return true }
+    // The job can arrive between the announcement of a trial and the answer to GET /queue.
+    if q.progress is .Some(p) && p.job == id { return true }
     for u in q.taken {
+        if !u.token.is_empty() { continue }
         for t in u.titles { if t.items.any({ i => i.job == .Some(id) }) { return true } }
         for t in u.ready { if t.items.any({ i => i.job == id }) { return true } }
     }

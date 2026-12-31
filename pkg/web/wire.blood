@@ -580,6 +580,7 @@ impl Wire for core.Queue {
         core.Queue {
             paused: need(mut r, v, "paused"), status: need(mut r, v, "status"), space: maybe(mut r, v, "space"),
             titles: need(mut r, v, "titles"), ready: need(mut r, v, "ready"),
+            leaving: all(mut r, v, "leaving"),
         }
     }
 }

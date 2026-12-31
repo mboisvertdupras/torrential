@@ -50,8 +50,9 @@ fn Owner.queue_status(o: Owner) -> core.QueueStatus {
 
 fn Owner.queue_news(o: Owner) {
     let active: Option<core.QueueProgress> = .None
-    if o.queue_status() is .Downloading { video } && o.line.head() is .Some(q) && q.download is .Some(d) && o.at(d.id) is .Some(i) {
-        let rate = o.jobs[i].stats.down_rate
+    if o.queue_status() is .Downloading { video } && o.line.head() is .Some(q) && q.download is .Some(d) {
+        // A trial is recorded before its job starts. Name it before the first job event too.
+        let rate = match o.at(d.id) { .Some(i) => o.jobs[i].stats.down_rate, .None => 0 }
         active = .Some(core.QueueProgress {
             video: video.clone(), job: d.id, verified: o.runner.verified, size: d.size, down_rate: rate,
             eta: if rate == 0 { .None } else { .Some(less(d.size, o.runner.verified) / rate) },

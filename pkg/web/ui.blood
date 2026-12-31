@@ -117,7 +117,7 @@ pub fn hint_of(error: web.api.Error, classes: [u8]) -> web.dom.Node needs { Page
 
 /// The top of every page but the player's.
 pub fn header(a: App) -> web.dom.Node needs { Page } {
-    let active = a.queue.remaining + a.jobs.all.count { j => is_active(j) && !a.queue.owns(j.id) }
+    let active = if !a.queue.loaded { 0 } else { a.queue.remaining + a.jobs.all.count { j => is_active(j) && !a.queue.owns(j.id) } }
     let says = if a.jobs.link == Link.Lost {
         let words: Vec<web.dom.Node> = if a.local {
             [txt("The engine is not running. Start it with "), say("code", "font-mono", "torrential web"), txt(".")]

@@ -273,12 +273,17 @@ fn Lineup.edit(mut l: Lineup, edit: QueueEdit, now: i64, undo_ms: i64, mut reply
 fn Lineup.snapshot(l: Lineup, status: core.QueueStatus, space: Option<core.QueueSpace>, verified: u64) -> core.Queue {
     let titles: Vec<core.QueueTitle> = []
     let ready: Vec<(i64, core.ReadyTitle)> = []
+    let leaving: Vec<core.TorrentId> = []
+    for d in l.settings.cleanup { if !leaving.contains(d.id) { leaving.push(d.id) } }
     for b in l.batches {
         let items: Vec<core.QueueItem> = []
         let done: Vec<core.ReadyItem> = []
         let latest: i64 = 0
         for q in b.items {
-            if q.removed.is_some() { continue }
+            if q.removed.is_some() {
+                if q.job() is .Some(id) && !leaving.contains(id) { leaving.push(id) }
+                continue
+            }
             if q.finished is .Some(at) && q.download is .Some(d) {
                 latest = std.num.max<i64>(latest, at)
                 done.push(core.ReadyItem { video: q.video.clone(), name: q.name.clone(), size: d.size, job: d.id })
@@ -296,5 +301,5 @@ fn Lineup.snapshot(l: Lineup, status: core.QueueStatus, space: Option<core.Queue
         if !done.is_empty() { ready.push((latest, core.ReadyTitle { title: b.card.clone(), items: done })) }
     }
     ready.sort_by { a, b => b.0.cmp(a.0) }
-    core.Queue { paused: l.settings.paused, status: status.clone(), space, titles, ready: [r.1.clone() for r in ready] }
+    core.Queue { paused: l.settings.paused, status: status.clone(), space, titles, ready: [r.1.clone() for r in ready], leaving }
 }

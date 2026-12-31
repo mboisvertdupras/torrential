@@ -8,6 +8,8 @@ pub struct Queue {
     pub space: Option<QueueSpace>
     pub titles: Vec<QueueTitle>
     pub ready: Vec<ReadyTitle>
+    /// Still in the jobs list, but held for Undo or waiting for cleanup.
+    pub leaving: Vec<TorrentId> = []
 }
 
 /// Every edit answers with the queue as it now stands. Only adding and taking away have counts to report.

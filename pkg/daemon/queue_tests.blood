@@ -38,7 +38,9 @@ fn queue_order(root: str, swarm: daemon.fake.Swarm) needs { Served } fails { cor
         let _ = ctx.all_are(["downloading"])
         let _ = ctx.edit("add", "{\"title\":\"tt9999901\",\"season\":1,\"episode\":3}")?
         let out = ctx.edit("remove", "{\"videos\":[\"tt9999901:1:2\"]}")?
-        expect(ctx.undo(out)?.titles[0].items[0].state is .Active)
+        expect(out.queue.leaving == [harbor_pack().info_hash.id()])
+        let back = ctx.undo(out)?
+        expect(back.leaving.is_empty() && back.titles[0].items[0].state is .Active)
         let more = ctx.edit("add", SHOW)?
         expect(more.added == .Some(2) && more.skipped == .Some(4))
         let items = more.queue.titles[0].items
@@ -505,8 +507,10 @@ test "queue: a deletion waiting for a stream lets another film download and be d
                 expect(ctx.ready(1)?.ready[0].title.id.text() == "tt0063350")
                 let _ = ctx.edit("delete", NIGHT)?
                 let _ = ctx.hub.with { h => h.until("only the stream remains", { jobs => jobs.len() == 1 && jobs[0].id == id }) }
+                expect(ctx.queue(.Show)?.queue.leaving == [id])
                 ctx.hub.with { h => h.end_lease(lease) }
                 let _ = ctx.all_are([])
+                let _ = ctx.until_queue({ q => q.leaving.is_empty() })?
             }) })? })?
         } })?
     }
@@ -844,6 +848,8 @@ test "queue: removing a partial episode leaves files selected by get downloading
                     !exists(downloaded(r, "S01E01.mp4")) && jobs[0].selection == .Patterns(["S01E02.mp4"]) && jobs[0].status is .Downloading
                 }) }
                 expect(exists(downloaded(r, "S01E02.mp4")) && exists("$root/trash/files/S01E01.mp4"))
+                let _ = ctx.until_queue({ q => q.leaving.is_empty() && q.titles.is_empty() })?
+                expect(ctx.jobs([])?[0].status is .Downloading)
             }) })? })?
         } })?
     }
