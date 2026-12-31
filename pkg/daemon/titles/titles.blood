@@ -40,7 +40,7 @@ pub struct Timing {
     pub first_bytes: u64 = 30_000_000_000
     /// For the whole play.
     pub budget: u64 = 180_000_000_000
-    /// For the catalog lookups of the home lists, all together. Past it, the copies kept on this machine answer.
+    /// For the catalog lookups of the home lists and the queue, all together. Past it, the copies kept on this machine answer.
     pub home: u64 = 3_000_000_000
 }
 
@@ -295,7 +295,7 @@ fn was_found_as(jobs: Vec<core.Job>, release: core.Release, prefix: core.HexPref
 }
 
 /// What `work` answers, or None when `deadline` comes first or the task is cancelled, which cancels it.
-fn before<T: std.Portable>(deadline: u64, work: || -> T from {}) -> Option<T> needs { std.sys.Clock, std.tasks.Tasks } {
+pub fn before<T: std.Portable>(deadline: u64, work: || -> T from {}) -> Option<T> needs { std.sys.Clock, std.tasks.Tasks } {
     let done = daemon.Bell.new()
     let made: Option<T> = .None
     scope {

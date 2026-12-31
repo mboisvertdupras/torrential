@@ -172,8 +172,37 @@ fn Owner.valid_copy(o: Owner, d: CopyOf) -> bool {
     !d.files.is_empty() && d.files.all({ n => n.to_u64() < m.files.len() && wanted[n.to_u64()] }) && d.size == m.files[d.files[0].to_u64()].size
 }
 
-pub fn Ctx.queue(c: Ctx, edit: QueueEdit) -> core.QueueReply fails { core.Error } {
+fn ask_queue(c: Ctx, edit: QueueEdit) -> core.QueueReply fails { core.Error } {
     c.ask<core.QueueReply>({ move reply => .Queue { edit: edit.clone(), reply: move reply } })?
+}
+
+/// Cards imported from old `get <title>` downloads carry only the torrent's name, with year and rating unset and no
+/// episode name. Fill them from the catalog once its details answer, within the home lists' deadline, so an offline
+/// engine keeps what it shows today.
+fn Ctx.fill_queue(c: Ctx, move reply: core.QueueReply) -> core.QueueReply needs { daemon.titles.Catalog, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
+    let wanted: Vec<core.TitleId> = []
+    for t in reply.queue.titles { if t.title.year.is_none() && t.title.rating.is_none() && !wanted.contains(t.title.id.clone()) { wanted.push(t.title.id.clone()) } }
+    for t in reply.queue.ready { if t.title.year.is_none() && t.title.rating.is_none() && !wanted.contains(t.title.id.clone()) { wanted.push(t.title.id.clone()) } }
+    if wanted.is_empty() { return move reply }
+    let deadline = std.sys.Clock.now() + c.titles.timing.home
+    let found: Vec<core.TitleDetails> = []
+    for id in wanted {
+        let kept: Option<core.TitleDetails> = daemon.titles.Catalog.kept(id)
+        if kept is .Some(details) { found.push(details); continue }
+        if daemon.titles.Catalog.online() && std.sys.Clock.now() < deadline {
+            let got: Option<Result<core.TitleDetails, core.Error>> = daemon.titles.before<Result<core.TitleDetails, core.Error>>(deadline, { => try daemon.titles.Catalog.title(id.clone()) })
+            match got { .Some(.Ok(details)) => found.push(details), _ => {} }
+        }
+    }
+    if found.is_empty() { return move reply }
+    let filled = ask_queue(c, .Details(move found))?
+    reply.queue = filled.queue
+    move reply
+}
+
+pub fn Ctx.queue(c: Ctx, edit: QueueEdit) -> core.QueueReply needs { daemon.titles.Catalog, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
+    let reply = ask_queue(c, edit)?
+    c.fill_queue(move reply)?
 }
 
 pub fn Ctx.whole(c: Ctx, video: core.VideoRef) -> Option<(core.TorrentId, u32)> fails { core.Error } {
