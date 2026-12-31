@@ -1,0 +1,62 @@
+/// The download queue as a browser sees it. A series with some episodes on disk and some still to come appears on both lists.
+namespace core
+
+@derive(Eq, Show, core.Wire)
+pub struct Queue {
+    pub paused: bool
+    pub status: QueueStatus
+    pub space: Option<QueueSpace>
+    pub titles: Vec<QueueTitle>
+    pub ready: Vec<ReadyTitle>
+}
+
+@derive(Eq, Show, core.Wire) @core.Wire(tag: "type", rename_all: "snake_case")
+pub enum QueueStatus {
+    Idle,
+    Finding { video: VideoRef },
+    Downloading { video: VideoRef },
+    Paused,
+    WaitingSpace { missing: u64, since: i64 },
+    WaitingNetwork { interface: Option<str> },
+}
+
+@derive(Copy, Eq, Show, core.Wire)
+pub struct QueueSpace { pub free: u64, pub keep: u64 }
+
+@derive(Eq, Show, core.Wire)
+pub struct QueueTitle { pub title: TitleCard, pub items: Vec<QueueItem> }
+
+@derive(Copy, Eq, Show, core.Wire) @core.Wire(rename_all: "snake_case")
+pub enum QueueState { Waiting, Active, Failed }
+
+@derive(Eq, Show, core.Wire)
+pub struct QueueItem {
+    pub video: VideoRef
+    pub name: Option<str>
+    pub state: QueueState
+    pub error: Option<Error>
+    pub estimate: u64
+    pub size: Option<u64>
+    pub verified: u64
+    pub job: Option<TorrentId>
+}
+
+@derive(Eq, Show, core.Wire)
+pub struct ReadyTitle { pub title: TitleCard, pub items: Vec<ReadyItem> }
+
+@derive(Eq, Show, core.Wire)
+pub struct ReadyItem { pub video: VideoRef, pub name: Option<str>, pub size: u64, pub job: TorrentId }
+
+@derive(Eq, Show, core.Wire)
+pub struct QueueProgress {
+    pub video: VideoRef
+    pub job: TorrentId
+    pub verified: u64
+    pub size: u64
+    pub down_rate: u64
+    pub eta: Option<u64>
+}
+
+/// Only browsers follow these, not command line watches.
+@derive(Eq, Show, core.Wire) @core.Wire(tag: "event", rename_all: "snake_case")
+pub enum QueueEvent { Queue { revision: u64, active: Option<QueueProgress> } }
