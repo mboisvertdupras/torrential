@@ -2,7 +2,7 @@
 /// After the deadline the owner takes the files out of the selection before the deleter sees them.
 namespace daemon
 
-fn Owner.capture(mut o: Owner, mut d: CopyOf) needs { Disk, std.sys.Clock } fails { core.Error } {
+fn Owner.capture(mut o: Owner, mut d: CopyOf, early: bool) needs { Disk, std.sys.Clock } fails { core.Error } {
     let i = o.at(d.id) ?? return
     let m = o.jobs[i].metainfo.clone() ?? return
     let dir = daemon.layout.folder(m, o.jobs[i].record.dir)
@@ -20,24 +20,31 @@ fn Owner.capture(mut o: Owner, mut d: CopyOf) needs { Disk, std.sys.Clock } fail
         let .Ok(p) = f.pin else { continue }
         for n in d.files {
             if n.to_u64() >= m.files.len() || daemon.layout.relative(m, m.files[n.to_u64()]) != f.path { continue }
-            d.pins.push(FilePin { index: n, device: p.file.device, inode: p.file.inode, parent_device: p.folder.device, parent_inode: p.folder.inode, size: p.size })
+            let pin = FilePin { index: n, device: p.file.device, inode: p.file.inode, parent_device: p.folder.device, parent_inode: p.folder.inode, size: p.size, early: .Some(early) }
+            if d.pins.find_index({ old => old.index == n }) is .Some(i) {
+                // The file can grow, but a different file or folder can never take its place.
+                let old = d.pins[i]
+                if (FilePin { size: old.size, early: old.early, ..pin }) == old { d.pins[i].size = pin.size }
+            } else { d.pins.push(pin) }
         }
     }
 }
 
-fn Owner.pin_removals(mut o: Owner, mut next: Lineup) needs { Disk, std.sys.Clock } fails { core.Error } {
+fn Owner.pin_removals(mut o: Owner, mut next: Lineup, token: Option<str>) needs { Disk, std.sys.Clock } fails { core.Error } {
     for b in mut next.batches {
         for q in mut b.items {
-            if q.removed.is_none() { continue }
-            if q.download.clone() is .Some(d) && d.pins.is_empty() {
+            if !(q.removed is .Some(u) && token == .Some(u.token.clone())) { continue }
+            if q.download.clone() is .Some(d) && (q.finished.is_none() || d.pins.is_empty()) {
                 let copy = d.clone()
-                if q.finished.is_some() { copy.made = false }
-                o.capture(mut copy)?
+                o.capture(mut copy, false)?
                 q.download = .Some(copy)
             }
         }
     }
 }
+
+/// Giving up an unfinished item, by hand or after a failed trial, undoes only what it added.
+fn CopyOf.unfinished(d: CopyOf) -> CopyOf { CopyOf { files: d.added.clone(), restore: true, ..d.clone() } }
 
 fn Owner.expire_queue(mut o: Owner) needs { Owning } {
     let due = o.runner.due ?? return
@@ -55,7 +62,9 @@ fn Owner.clean_queue(mut o: Owner) needs { Owning } fails { core.Error } {
         let cleanup: Vec<CopyOf> = []
         for b in o.line.batches {
             for q in b.items {
-                if q.removed is .Some(u) && now >= u.until && q.download is .Some(d) { cleanup.push(d.clone()) }
+                if q.removed is .Some(u) && now >= u.until && q.download is .Some(d) {
+                    cleanup.push(if q.finished.is_some() { d.clone() } else { d.unfinished() })
+                }
             }
         }
         for b in mut next.batches {
@@ -138,7 +147,7 @@ fn Owner.discard_copy(mut o: Owner, d: CopyOf) -> bool needs { Owning } fails { 
             o.jobs[i].observed = .Absent
             return false
         }
-    } else if stay != c.wanted || d.restore && d.before is .Some(old) && old.intent != o.jobs[i].record.intent {
+    } else if stay != c.wanted || d.restore && d.before is .Some(old) && old.intent != o.jobs[i].record.intent && !(o.jobs[i].record.intent is .Done { .. }) {
         o.reduce_pack(i, d, c.metainfo, stay)?
         if o.draining.contains(d.id) { return false }
     }
@@ -151,7 +160,7 @@ fn Owner.discard_copy(mut o: Owner, d: CopyOf) -> bool needs { Owning } fails { 
         let file = c.metainfo.files[n.to_u64()]
         let path = daemon.layout.relative(c.metainfo, file)
         if daemon.files.join(dir, path) != daemon.layout.path(c.metainfo, file, root) { continue }
-        let permanent = d.made && d.added.contains(n) && pin.size <= file.size
+        let permanent = d.made && d.added.contains(n) && pin.early == .Some(true) && pin.size <= file.size
         files.push(Pinned { path, pin: .Ok(Pin { folder: identity(pin.parent_device.cast_signed(), pin.parent_inode.cast_signed()), file: identity(pin.device.cast_signed(), pin.inode.cast_signed()), size: pin.size, permanent }) })
     }
     let beside: Vec<str> = if all { daemon.layout.beside(c.metainfo, root) } else { [] }

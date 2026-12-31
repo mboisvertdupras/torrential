@@ -889,7 +889,8 @@ fn Owner.play(mut o: Owner, p: PlayCommand) -> (core.Job, Metainfo) needs { host
         if !whole && (p.queue.is_none() || o.line.settings.full.is_none()) { let _ = o.resume(.Some([id]))? }
     }
     else if p.files.any({ f => o.jobs[o.index(id)].blocked_by(f).is_some() }) { o.look_again(id) }
-    if p.queue.is_none() && p.title is .Some(t) { o.holds.test(id, t.hold, before) }
+    if p.queue.is_some() { o.holds.adopt(id) }
+    else if p.title is .Some(t) { o.holds.test(id, t.hold, before) }
     if p.queue.is_none() && p.card is .Some(card) && p.finish == Finish.Keep {
         o.runner.cards.insert(id, card.clone())
         o.collect_kept(id)

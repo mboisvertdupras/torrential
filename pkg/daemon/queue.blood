@@ -54,7 +54,11 @@ struct CopyOf {
 struct BeforeTrial { selection: core.Selection, intent: Intent }
 
 @derive(Copy, Eq, core.Wire)
-struct FilePin { index: u32, device: u64, inode: u64, parent_device: u64, parent_inode: u64, size: u64 }
+struct FilePin {
+    index: u32, device: u64, inode: u64, parent_device: u64, parent_inode: u64, size: u64
+    /// A file first seen at removal or completion can go to the Trash, never for good.
+    early: Option<bool> = .None
+}
 
 @derive(Eq, core.Wire)
 struct Undo { token: str, until: i64 }

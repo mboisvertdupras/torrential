@@ -105,6 +105,7 @@ fn Owner.commit_queue(mut o: Owner, move next: Lineup) needs { Owning } fails { 
 
 /// Pausing this job must not stop a file a play or get outside the queue added to the same pack.
 fn Owner.shared_pack(o: Owner, i: u64) -> bool {
+    if o.line.head() is .Some(q) && q.download is .Some(d) && d.before is .Some(old) && old.intent is .Running && !d.added.contains(d.files[0]) { return true }
     let wanted = o.jobs[i].wanted() ?? return false
     for n in 0..wanted.len() { if wanted[n] && !o.line.needs_file(o.jobs[i].record.id, n.to_u32()) { return true } }
     false
@@ -170,7 +171,7 @@ fn Owner.edit_queue(mut o: Owner, edit: QueueEdit) -> core.QueueReply needs { Ow
     if !(edit is .Show) {
         let next = o.line.clone()
         next.edit(edit, wall_ms(), o.config.undo_ms, mut reply)?
-        if edit is .Remove { .. } { o.pin_removals(mut next)? }
+        if edit is .Remove { .. } { o.pin_removals(mut next, reply.undo)? }
         if next.settings != o.line.settings || next.batches != o.line.batches {
             o.commit_queue(move next)?
             if edit is .Remove { .. } | .Retry(_) {

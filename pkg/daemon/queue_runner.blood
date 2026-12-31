@@ -124,16 +124,19 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
             let before = o.runner.verified
             let verified = files.get_cloned(d.files[0].to_u64()) ?? before
             o.runner.verified = verified
-            if verified >= d.size && o.jobs[i].blocked_by(d.files[0]).is_none() {
-                o.finished_item(d)?
-                return .Sleep(.Some(0))
-            }
-            if q.trial && verified > 0 {
+            if q.trial && verified > 0 && verified < d.size {
+                let copy = d.clone()
+                o.capture(mut copy, true)?
                 o.played(d.id)?
                 let next = o.line.clone()
                 let (a, b) = next.place(q.video) ?? fail stopping()
                 next.batches[a].items[b].trial = false
+                next.batches[a].items[b].download = .Some(copy)
                 o.commit_queue(move next)?
+            }
+            if verified >= d.size && o.jobs[i].blocked_by(d.files[0]).is_none() {
+                o.finished_item(d)?
+                return .Sleep(.Some(0))
             }
             if o.jobs[i].observed != Observed.InEngine(.Downloading) || o.slowed.contains(d.id) || files.is_empty() {
                 o.runner.advancing = .None
@@ -210,11 +213,9 @@ fn Owner.reject(mut o: Owner, q: Queued, d: CopyOf, error: core.Error) needs { O
     next.batches[i].items[j].trial = false
     next.batches[i].items[j].verified = 0
     if !q.trial { next.batches[i].items[j].replaced = true }
-    let left = d.clone()
-    left.files = d.added.clone()
-    left.restore = true
+    let left = d.unfinished()
     // Rejecting a source is not permission to move somebody else's files to the Trash.
-    if left.made { o.capture(mut left)? } else { left.pins = [] }
+    if left.made { o.capture(mut left, false)? } else { left.pins = [] }
     next.settings.cleanup.push(left)
     o.commit_queue(move next)?
     if error.code == core.ErrorCode.NoSource { o.runner.stalled = true }
@@ -226,8 +227,7 @@ fn Owner.finished_item(mut o: Owner, d: CopyOf) needs { Owning } fails { core.Er
     let (i, j) = next.place(next.settings.head ?? return) ?? return
     let copy = d.clone()
     copy.before = .None
-    copy.pins = []
-    o.capture(mut copy)?
+    o.capture(mut copy, false)?
     o.played(d.id)?
     next.batches[i].items[j].download = .Some(copy)
     next.batches[i].items[j].finished = .Some(wall_ms())
