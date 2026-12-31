@@ -1,7 +1,8 @@
 namespace core
 
 test "a queue wait names the missing interface only when there is one" {
-    let text = "{\"paused\":false,\"status\":{\"type\":\"waiting_network\",\"interface\":null},\"space\":null,\"titles\":[],\"ready\":[]}"
+    let text = "{\"paused\":false,\"status\":{\"type\":\"waiting_network\",\"interface\":null},\"space\":null,\"titles\":[],\"ready\":[],\"leaving\":[]}"
     assert core.json.encode(core.json.decode<Queue>(text)?) == text
+    assert core.json.encode(QueueStatus.Retrying { at: 120 }) == "{\"type\":\"retrying\",\"at\":120}"
     assert core.json.encode(QueueEvent.Queue { revision: 2, active: .None }) == "{\"event\":\"queue\",\"revision\":2,\"active\":null}"
 }
