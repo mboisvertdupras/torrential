@@ -32,7 +32,7 @@ pub struct Report {
 
 /// A file as it was when the person asked to delete it: the folder it is in, and the file.
 @derive(Copy, Eq, Show)
-pub struct Pin { folder: host.Identity, file: host.Identity }
+pub struct Pin { folder: host.Identity, file: host.Identity, size: u64, permanent: bool = false }
 
 const NOT_OURS: str = "it does not match what torrential saved"
 
@@ -392,7 +392,7 @@ fn discard(trash: Trash, dir: str, files: Vec<Pinned>, in_use: Result<InUse, str
         let pin = match f.pin { .Ok(pin) => pin, .Err(why) => { report.kept.push((path, why.clone())); continue } }
         match (try discard_one(trash, folder, f.path, path, pin, known)) {
             .Ok(.Some(how)) => report.trashed.push((path, how)),
-            .Ok(.None) => {},
+            .Ok(.None) => if pin.permanent { report.deleted.push(path) },
             .Err(.For(why)) => report.kept.push((path, why.clone())),
             .Err(.Busy(why)) => { report.kept.push((path, why.clone())); busy.push(f.clone()) },
         }
@@ -418,6 +418,21 @@ fn discard_one(trash: Trash, folder: host.Folder, file: str, path: str, pin: Pin
     if entry.identity != pin.file { fail Stays.For(REPLACED) }
     if known.files.contains(entry.identity) { fail Stays.For("another download uses it") }
     Disk.trashing(path)
+    if pin.permanent {
+        // As with a Trash move, check what moved before doing anything irreversible. A replacement goes back.
+        let aside = ".torrential-${pin.file.inode}.deleting"
+        if entry.len != pin.size { fail Stays.For(REPLACED) }
+        if (try Disk.move_new(parent, last, parent, aside)) is .Err(e) {
+            if host.is_locked(e) { fail Stays.Busy(BUSY) }
+            fail Stays.For("it cannot be moved aside safely: ${daemon.files.why(e)}")
+        }
+        let moved: Option<host.Entry> = try parent.entry(aside)
+        if moved is .Some(e) && e.len == pin.size && e.identity == pin.file && e.kind == host.Kind.File {
+            if (try parent.remove_file(aside)) is .Ok(_) { return .None }
+        }
+        if (try Disk.move_new(parent, aside, parent, last)) is .Err(_) { fail Stays.For("it changed or could not be deleted and stays at $aside") }
+        fail Stays.For("it changed or could not be deleted")
+    }
     .Some(trash.put(parent, last, path, pin.file)?)
 }
 
@@ -451,7 +466,7 @@ fn pin_of(folder: host.Folder, file: str) -> Option<Pin> needs { host.Held } fai
     }
     if entry.kind != host.Kind.File { fail Refused { why: "it is not a regular file" } }
     match (try parent.identity()) {
-        .Ok(id) => .Some(Pin { folder: id, file: entry.identity }),
+        .Ok(id) => .Some(Pin { folder: id, file: entry.identity, size: entry.len }),
         .Err(e) => fail Refused { why: "it cannot be read: ${daemon.files.why(e)}" },
     }
 }

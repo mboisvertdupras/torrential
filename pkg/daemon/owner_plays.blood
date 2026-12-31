@@ -195,8 +195,12 @@ fn JobEntry.writes(j: JobEntry) -> (str, Vec<str>) needs { Disk } {
 /// What the downloads on the list, and those the engine has yet to let go of, write, found by what each file and folder is
 /// rather than by its path, so no other name or link hides one. Each folder is looked in once, for every download in it.
 fn Owner.in_use(mut o: Owner) -> Result<InUse, str> needs { Disk, std.sys.Clock } {
+    o.in_use_except(.None)
+}
+
+fn Owner.in_use_except(mut o: Owner, except: Option<core.TorrentId>) -> Result<InUse, str> needs { Disk, std.sys.Clock } {
     let folders: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
-    let all: Vec<(str, Vec<str>)> = [job.writes() for job in o.jobs]
+    let all: Vec<(str, Vec<str>)> = [job.writes() for job in o.jobs if except != .Some(job.record.id)]
     for kv in o.tending.letting_go.entries_cloned() { all.push(kv.1.clone()) }
     for w in all {
         let targets = folders.get_cloned(w.0) ?? []
