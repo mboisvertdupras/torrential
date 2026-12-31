@@ -93,6 +93,11 @@ fn named_like(words: str) -> Vec<core.TitleCard> {
 pub layer Films(searches: bool): daemon.titles.Catalog {
     fn online() -> bool { true }
     fn search(words: str) -> Vec<core.TitleCard> fails { core.Error } { if searches { named_like(words) } else { fail cannot_search() } }
+    fn popular(genre: Option<str>) -> search.Popular fails { core.Error } {
+        if !searches { fail cannot_search() }
+        let all = [t.card.clone() for t in described() if genre.is_none() || t.genres.contains(genre ?? "")]
+        search.Popular { films: [c.clone() for c in all if c.kind == .Film], series: [c.clone() for c in all if c.kind == .Series] }
+    }
     fn title(id: core.TitleId) -> core.TitleDetails fails { core.Error } { described_as(id)? }
     fn kept(id: core.TitleId) -> Option<core.TitleDetails> { let found: Option<core.TitleDetails> = try described_as(id); found }
     fn namesakes(card: core.TitleCard) -> Vec<core.TitleCard> fails { core.Error } {

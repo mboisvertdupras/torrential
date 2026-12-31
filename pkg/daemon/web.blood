@@ -49,6 +49,7 @@ fn respond(ctx: daemon.Ctx, request: daemon.http.Request, route: str, asker: dae
         (.Post, "watched/forget") => forget(ctx, body<Forget>(request)?)?,
         (.Post, "library") => shelve(ctx, body<Shelve>(request)?)?,
         (.Get, "home") => core.json.encode(daemon.titles.home(ctx)?),
+        (.Get, "popular") => core.json.encode(daemon.titles.Catalog.popular(request.param("genre"))?),
         (.Post, "play") => core.json.encode(play(ctx, body<Play>(request)?)?),
         (.Get, "version") => core.json.encode(Version { version: ctx.version.clone(), notice: ctx.news.line() }),
         (.Get, "media") => {
