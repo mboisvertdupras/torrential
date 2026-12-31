@@ -43,6 +43,10 @@ fn queue_order(root: str, swarm: daemon.fake.Swarm) needs { Served } fails { cor
         expect(more.added == .Some(2) && more.skipped == .Some(4))
         let items = more.queue.titles[0].items
         expect(items[0].video.text() == "tt9999901:1:1" && items[1].state == core.QueueState.Active && items[0].estimate == 44 * 27_000_000)
+        let later = ctx.edit("remove", "{\"videos\":[\"tt9999901:1:3\"]}")?
+        expect(ctx.undo(later)?.titles[0].items[1].state is .Active)
+        let active = ctx.edit("remove", "{\"videos\":[\"tt9999901:1:2\"]}")?
+        expect(ctx.undo(active)?.titles[0].items[1].state is .Active)
         expect(ctx.edit("add", "{\"title\":\"tt9999901\",\"season\":0}")?.added == .Some(1))
         expect(ctx.edit("add", SEASON)?.added == .Some(0))
         let _ = ctx.edit("add", NIGHT)?

@@ -63,7 +63,7 @@ struct FilePin {
 }
 
 @derive(Eq, core.Wire)
-struct Undo { token: str, until: i64 }
+struct Undo { token: str, until: i64, was_head: Option<bool> = .None }
 
 fn Queued.waiting(q: Queued) -> bool { q.removed.is_none() && q.finished.is_none() && q.error.is_none() }
 
@@ -238,7 +238,8 @@ fn Lineup.edit(mut l: Lineup, edit: QueueEdit, now: i64, undo_ms: i64, mut reply
                 for q in mut b.items {
                     if q.removed.is_some() || q.finished.is_some() != ready { continue }
                     if title == .Some(q.video.title.clone()) || videos.contains(q.video) {
-                        q.removed = .Some(Undo { token: token.clone(), until: now + undo_ms })
+                        let head = l.settings.head == .Some(q.video.clone())
+                        q.removed = .Some(Undo { token: token.clone(), until: now + undo_ms, was_head: .Some(head) })
                         n += 1
                     }
                 }
@@ -248,16 +249,22 @@ fn Lineup.edit(mut l: Lineup, edit: QueueEdit, now: i64, undo_ms: i64, mut reply
         },
         .Undo(token) => {
             let found = false
+            let before = true
+            let restored: Option<core.VideoRef> = .None
             for b in mut l.batches {
                 for q in mut b.items {
-                    if q.removed is .Some(u) && u.token == token && now < u.until {
+                    if l.settings.head == .Some(q.video.clone()) { before = false }
+                    if q.removed.clone() is .Some(u) && u.token == token && now < u.until {
+                        let head = u.was_head == .Some(true)
                         q.removed = .None
-                        if q.waiting() { l.settings.head = .None }
+                        // An unrelated earlier episode may have been added or retried while this one was out.
+                        if q.waiting() && (head || before && restored.is_none()) { restored = .Some(q.video.clone()) }
                         found = true
                     }
                 }
             }
             if !found { fail core.Error.new(.NotFound, "it is too late to undo that") }
+            if restored.is_some() { l.settings.head = restored; l.settings.full = .None }
         },
     }
     l.choose()
