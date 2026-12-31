@@ -41,14 +41,16 @@ if command -v wasm-opt > /dev/null; then
 else
   echo "pkg/wasm/build.sh: no wasm-opt (Binaryen) here, so the web app comes out a seventh larger" >&2
 fi
-cp pkg/web/index.html pkg/wasm/boot.js pkg/web/assets/app.css pkg/web/assets/InterVariable.woff2 "$work/"
+cp pkg/web/index.html pkg/wasm/boot.js pkg/wasm/stage.js pkg/web/assets/app.css pkg/web/assets/InterVariable.woff2 "$work/"
 rm -rf "$out/assets" "$out/index.html"
 mkdir "$out/assets"
 
 font=$(keep "$work/InterVariable.woff2")
 wasm=$(keep "$work/app.wasm")
+stage=$(keep "$work/stage.js")
 name_in "$work/app.css" InterVariable.woff2 "$font"
 name_in "$work/boot.js" app.wasm "$wasm"
+name_in "$work/boot.js" stage.js "$stage"
 css=$(keep "$work/app.css")
 boot=$(keep "$work/boot.js")
 name_in "$work/index.html" /assets/app.css "/assets/$css"
