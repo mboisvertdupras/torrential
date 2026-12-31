@@ -21,6 +21,7 @@ struct Setting {
     idle_after: u64 = IDLE_AFTER
     max_size: Option<u64> = .None
     deletion_pause: u64 = 0
+    undo_ms: i64 = 10_000
     /// How long a title play waits.
     timing: daemon.titles.Timing = TIMING
     /// The preferences in config.yaml, and the display of this machine: none, as on a server.
@@ -39,7 +40,7 @@ struct Rig { root: str, setting: Setting }
 fn rig_config(root: str, s: Setting) -> OwnerConfig {
     OwnerConfig {
         default_dir: host.native("$root/downloads"), probe_dir: host.native("$root/probes"), max_active: 3, save_resume_every: 100 * MS, stall_after: STALL, writes_stop_within: SECOND,
-        plays: Plays { root: host.native("$root/plays"), max: s.plays_max, idle_after: s.idle_after }, trash: .At(host.native("$root/trash")), deletion_pause: s.deletion_pause,
+        plays: Plays { root: host.native("$root/plays"), max: s.plays_max, idle_after: s.idle_after }, trash: .At(host.native("$root/trash")), deletion_pause: s.deletion_pause, undo_ms: s.undo_ms,
     }
 }
 
