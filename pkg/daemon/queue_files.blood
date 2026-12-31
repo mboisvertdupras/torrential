@@ -49,13 +49,30 @@ fn Owner.pin_removals(mut o: Owner, mut next: Lineup, token: Option<str>) needs 
 /// Giving up an unfinished item, by hand or after a failed trial, undoes only what it added.
 fn CopyOf.unfinished(d: CopyOf) -> CopyOf { CopyOf { files: d.added.clone(), restore: true, ..d.clone() } }
 
+/// A disk that stopped answering delays only its job. A failure to save the queue itself has no job.
+struct CleanupWait { until: i64, delay: i64, why: str }
+
+fn Runner.defer_cleanup(mut r: Runner, id: Option<core.TorrentId>, why: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let delay: i64 = 500
+    if !why.is_empty() {
+        if r.cleanup.get_cloned(id) is .Some(last) && last.why == why { delay = std.num.min<i64>(60_000, 2 * last.delay) }
+        else {
+            delay = 1000
+            let what = match id { .Some(job) => short(job), .None => "a queued download" }
+            daemon.log.lost("remove $what", why)
+        }
+    }
+    r.cleanup.insert(id, CleanupWait { until: wall_ms() + delay, delay, why: why.clone() })
+}
+
 fn Owner.expire_queue(mut o: Owner) needs { Owning } {
     let due = o.runner.due ?? return
     if o.stop.on || wall_ms() < due { return }
     match (try o.clean_queue()) {
-        .Ok(_) => {},
-        .Err(e) => { daemon.log.say("the queue could not remove a download: ${e.line()}"); o.runner.due = .Some(wall_ms() + 5000) },
+        .Ok(_) => { let _ = o.runner.cleanup.remove(.None) },
+        .Err(e) => o.runner.defer_cleanup(.None, e.line()),
     }
+    o.runner.due = o.line.due(o.runner)
 }
 
 fn Owner.clean_queue(mut o: Owner) needs { Owning } fails { core.Error } {
@@ -79,13 +96,15 @@ fn Owner.clean_queue(mut o: Owner) needs { Owning } fails { core.Error } {
     for i in 0..o.line.settings.cleanup.len() {
         let d = o.line.settings.cleanup[i].clone()
         if !waiting.insert(d.id) { continue }
+        if o.runner.cleanup.get_cloned(.Some(d.id)) is .Some(w) && now < w.until { continue }
         if o.has(d.id) {
             match (try o.discard_copy(d)) {
                 .Ok(true) => {},
-                .Ok(false) => continue,
-                .Err(e) => { daemon.log.lost("remove ${short(d.id)}", e.line()); continue },
+                .Ok(false) => { o.runner.defer_cleanup(.Some(d.id), ""); continue },
+                .Err(e) => { o.runner.defer_cleanup(.Some(d.id), e.line()); continue },
             }
         }
+        let _ = o.runner.cleanup.remove(.Some(d.id))
         // Removing the job also forgets its pending cleanup.
         if o.line.settings.cleanup.get_cloned(i) == .Some(d) {
             let next = o.line.clone()
@@ -96,7 +115,6 @@ fn Owner.clean_queue(mut o: Owner) needs { Owning } fails { core.Error } {
         o.wake_queue()
         return
     }
-    if !waiting.is_empty() { o.runner.due = .Some(wall_ms() + 500) }
 }
 
 fn Lineup.needs_file(l: Lineup, id: core.TorrentId, n: u32, unfinished: bool) -> bool {
@@ -181,9 +199,10 @@ fn Owner.discard_copy(mut o: Owner, d: CopyOf) -> bool needs { Owning } fails { 
     }
     let beside: Vec<str> = if all { daemon.layout.beside(c.metainfo, root) } else { [] }
     let in_use = o.in_use_except(if all { .Some(d.id) } else { .None })
+    if in_use is .Err(why) { fail core.Error.new(.StorageError, why) }
     let discard = Look.Discard { trash: o.config.trash.clone(), files, in_use, beside }
     match o.reach.ask(dir, discard)? {
-        .Discard(.Again { .. }) => return false,
+        .Discard(.Again { .. }) => fail core.Error.new(.StorageError, BUSY),
         .Discard(.Done(r) | .Refused(r)) => {
             for k in r.kept { daemon.log.say("kept ${k.0}, for ${k.1}") }
             for t in r.trashed { daemon.log.say("moved ${t.0} to the Trash") }

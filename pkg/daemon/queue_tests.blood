@@ -469,6 +469,26 @@ test "queue: after an update gives up the runner still starts a film" {
     }
 }
 
+test "queue: a stalled disk is reported once and cleanup resumes when it answers" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s), std.sys.Stdio.Capture } {
+            rigged(GI, { root, swarm => serve(root, Setting { undo_ms: 200 }, swarm, Exposure {}, { r, ctx => went(try {
+                swarm.publish(small_pack())
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.ready(1)?
+                write_one(r)
+                let _ = ctx.edit("delete", SHOW)?
+                FakeDisk.stall(r.downloads())
+                nap(2900)
+                FakeDisk.let_go(r.downloads())
+                let _ = ctx.all_are([])
+                let log = std.sys.Stdio.Capture.stderr_text() ?? ""
+                expect(log.split("cannot remove ").len() == 2 && !exists(downloaded(r, "S01E01.mp4")))
+            }) })? })?
+        } })?
+    }
+}
+
 test "queue: a deletion waiting for a stream lets another film download and be deleted" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         let releases = [listing_of(t, "knaben", .Some(30)) for t in [quick_and_dead()[0].clone(), small_pack()]]

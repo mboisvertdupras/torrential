@@ -16,6 +16,7 @@ struct Runner {
     failures: Vec<core.VideoRef> = []
     round: u64 = 0
     due: Option<i64> = .None
+    cleanup: std.BTreeMap<Option<core.TorrentId>, CleanupWait> = std.BTreeMap.new()
     space: Option<core.QueueSpace> = .None
     cards: std.BTreeMap<core.TorrentId, core.TitleCard> = std.BTreeMap.new()
 }
@@ -63,9 +64,13 @@ fn Owner.queue_news(o: Owner) {
     }
 }
 
-fn Lineup.due(l: Lineup) -> Option<i64> {
-    if !l.settings.cleanup.is_empty() { return .Some(0) }
+fn Lineup.due(l: Lineup, runner: Runner) -> Option<i64> {
+    if runner.cleanup.get_cloned(.None) is .Some(w) { return .Some(w.until) }
     let at: Option<i64> = .None
+    for d in l.settings.cleanup {
+        let .Some(w) = runner.cleanup.get_cloned(.Some(d.id)) else { return .Some(0) }
+        at = .Some(std.num.min<i64>(at ?? w.until, w.until))
+    }
     for b in l.batches { for q in b.items { if q.removed is .Some(u) { at = .Some(std.num.min<i64>(at ?? u.until, u.until)) } } }
     at
 }
@@ -89,7 +94,7 @@ fn Owner.commit_queue(mut o: Owner, move next: Lineup) needs { Owning } fails { 
     next.settings.serial = o.line.settings.serial + 1
     o.store.save_queue(o.line, next)?
     o.line = move next
-    o.runner.due = o.line.due()
+    o.runner.due = o.line.due(o.runner)
     if changed || job != o.runner.job {
         o.runner.verified = match o.line.head() { .Some(q) => q.verified, .None => 0 }
         o.runner.job = job
@@ -209,6 +214,7 @@ fn Owner.raw_pause(mut o: Owner, ids: Vec<core.TorrentId>, paused: bool) needs {
 
 fn Owner.forgotten(mut o: Owner, id: core.TorrentId) needs { Owning } {
     let _ = o.runner.cards.remove(id)
+    let _ = o.runner.cleanup.remove(.Some(id))
     let next = o.line.clone()
     for b in mut next.batches { b.items.retain({ q => q.job() != .Some(id) }) }
     next.settings.cleanup.retain({ d => d.id != id })
