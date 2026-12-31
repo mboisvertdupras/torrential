@@ -44,7 +44,7 @@ pub fn shortcuts() -> Vec<Group> {
             ",  .", "One frame back or forward, while paused",
             "<  >", "Slower or faster",
             "Page Up  Page Down", "Previous or next chapter",
-            "P  N", "Previous or next video in the torrent",
+            "P  N", "Previous or next episode or file",
             "S", "Switch to another source",
         ] },
         Group { title: "Sound and subtitles", keys: [
@@ -152,6 +152,8 @@ pub fn command(p: Press) -> Option<Command> needs { web.Browser } {
     if web.Browser.tv() {
         match p.key {
             "Enter" => return .Some(.Toggle),
+            "ArrowLeft" => return .Some(.SeekBy(-10.0)),
+            "ArrowRight" => return .Some(.SeekBy(10.0)),
             "ArrowUp" | "ArrowDown" => return .Some(.Controls),
             _ => {}
         }

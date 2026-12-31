@@ -243,6 +243,14 @@ fn App.remote_pressed(mut a: App, ev: web.js.Val) needs { Page } {
     if press.held { return }
     let from = active()
     if way_of(press.key) is .Some(way) {
+        if a.route.is_player() && !a.covered() && a.stage.panel == .Closed && from is .Some(f) {
+            if f.is("#player") { return }
+            if f.is(".p-line") && way == .Down {
+                swallow(ev)
+                focus_still(web.js.find(".p-play"))
+                return
+            }
+        }
         if from is .Some(f) {
             // Left and Right change seasons. Up and Down must still reach the episodes and Play.
             if f.is("select.season") && (way == .Left || way == .Right) { return }

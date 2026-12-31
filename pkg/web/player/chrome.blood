@@ -36,6 +36,16 @@ fn ffmpeg_view(fetching: (u64, u64)) -> web.dom.Node needs { Page } {
     say("div", "tabular-nums", web.text.glue(["Fetching ffmpeg, which converts this file for the browser · ", web.format.bytes(done.to_f64()), " of ", web.format.bytes(size.to_f64())]))
 }
 
+fn App.offer(a: App) -> web.dom.Node needs { Page } {
+    let e = match a.adjacent_episode(true) { .Some(e) => e, .None => return none() }
+    el("div", "p-next", [set("data-on", ""), set_if(a.stage.panel != .Closed, "inert", "")], [
+        if e.thumbnail { artwork(web.api.art_url(title_of(a.player_video()), .Thumbnail(e.episode)), "", "") } else { none() },
+        div("", [txt("Next episode"), say("b", "", "${web.words.episode_code(e.episode)} · ${web.words.episode_name(e)}")]),
+        press("main", a.on_stage(.Next), [set("aria-label", "Play next")], [svg(PLAY_ICON, "glyph"), say("span", "", "Play next")]),
+        player_button("Keep watching the credits", "24l:M7 7l10 10M17 7 7 17", "", a.on_stage(.Dismiss)),
+    ])
+}
+
 /// The end is a separate decision from dismissing the offer over the credits.
 fn App.ended_view(a: App) -> web.dom.Node needs { Page } {
     let next = a.neighbor(true)
@@ -67,7 +77,7 @@ fn App.problem(a: App, title: [u8], error: Option<web.api.Error>, says: web.dom.
         if note.is_empty() { none() } else { box("p", "p-tried", note) },
         div("actions", [
             press("main", move retry, [focused(a.tv)], [txt("Try again")]),
-            if others { press("quiet", a.on_stage(.OpenSources), [], [txt("Other sources")]) } else { none() },
+            if others { press("quiet", a.on_stage(.Panel(.Sources)), [], [txt("Other sources")]) } else { none() },
             press("quiet", .Player(.Back), [], [txt("Back")]),
         ]),
     ])
@@ -84,7 +94,7 @@ fn App.problems(a: App) -> web.dom.Node needs { Page } {
         return a.problem("This file needs ffmpeg", .None,
             say("p", "text-sm text-pretty text-soft", web.text.glue(["Browsers cannot read ", container, " files by themselves. torrential repackages them with ffmpeg as they download. Install it, then try again."])),
             if std.text.contains(agent, "mac") { "brew install ffmpeg" } else { "sudo apt install ffmpeg" },
-            [txt("To watch in a desktop player instead, run "), command.clone(), txt(".")], .Player(.Retry))
+            [txt("To watch in a desktop player instead, run "), command, txt(".")], .Player(.Retry))
     }
     if a.stage.plan is .NoDecoder {
         let codec = match a.stage.media.video { .Some(v) => web.text.upper(v.codec), .None => "this format" }
@@ -100,7 +110,7 @@ fn note_button(label: str, move message: Msg) -> web.dom.Node needs { Page } {
 }
 
 /// What a switch or the recovery is doing, over the picture.
-fn App.source_notice(a: App) -> web.dom.Node needs { Page } {
+fn App.source_notice(a: App) -> Option<web.dom.Node> needs { Page } {
     let kids: Vec<web.dom.Node> = match a.player.switching {
         .Finding { to } => [
             say("b", "", web.text.glue(["Switching to ", web.release.source_name(to), ". This one plays until it is ready."])),
@@ -114,22 +124,19 @@ fn App.source_notice(a: App) -> web.dom.Node needs { Page } {
         .Switched { to, from } => [
             say("b", "", web.text.glue(["Switched to ", web.release.source_name(to), "."])), note_button("Go back", .Player(.Return { id: from.id.text() })),
         ],
-        .Idle => match a.player.recovery {
-            .Exhausted { .. } => [say("b", "", "No other source plays right now. Still waiting on this one."), note_button("Look again", .Player(.Look))],
-            _ => if a.player.moved_until.is_some() { [say("b", "", "Switched to another source.")] } else { [] },
-        },
+        .Idle => if a.player.moved_until.is_some() { [say("b", "", "Switched to another source.")] } else { [] },
     }
-    if !kids.is_empty() { return notice_line(kids) }
+    if !kids.is_empty() { return .Some(a.notice_line(kids)) }
     if a.stage.impatient {
         let detail = if a.stage.starved { txt("No peer is sending this part right now.") } else { a.playing_readout() }
-        return notice_line([div("", [say("b", "", "Waiting for this part of the video"), detail])])
+        return .Some(a.notice_line([div("", [say("b", "", "Waiting for this part of the video"), detail])]))
     }
     if a.stage.resumed {
-        return notice_line([say("b", "", "Resumed from ${web.format.clock(a.stage.start)}"), note_button("Start over", a.on_stage(.StartOver))])
+        return .Some(a.notice_line([say("b", "", "Resumed from ${web.format.clock(a.stage.start)}"), note_button("Start over", a.on_stage(.StartOver))]))
     }
-    none()
+    .None
 }
 
-fn notice_line(kids: [web.dom.Node]) -> web.dom.Node needs { Page } {
-    el("div", "p-note", [set("role", "status"), set("data-on", "")], kids)
+fn App.notice_line(a: App, kids: [web.dom.Node]) -> web.dom.Node needs { Page } {
+    el("div", "p-note", [set("role", "status"), set("data-on", ""), set_if(a.stage.panel != .Closed, "inert", "")], kids)
 }

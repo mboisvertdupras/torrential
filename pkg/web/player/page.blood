@@ -567,7 +567,7 @@ pub fn App.player_stuck(mut a: App, error: web.api.Error) needs { Page } {
 
 /// The person chose a source from the list.
 pub fn App.player_chose(mut a: App, id: str) needs { Page } {
-    a.stage.sources = false
+    a.panel(.Closed)
     let current = match a.player.current.clone() { .Some(c) => c, .None => return }
     if a.chosen(.Player, id, current.started.release) is .Some(release) { a.player_switch(release) }
 }
@@ -735,6 +735,12 @@ fn App.neighbor(a: App, next: bool) -> Option<(str, str)> {
         if at is .Some(i) && i < videos.len() { return .Some((episode_of(videos[i].path, release), web.route.watch(a.stage.id, .Some(videos[i].index)))) }
         return .None
     }
+    let e = match a.adjacent_episode(next) { .Some(e) => e, .None => return .None }
+    let video = "${title_of(a.player_video())}:${e.episode.season}:${e.episode.episode}"
+    .Some(("${web.words.episode_code(e.episode)} · ${web.words.episode_name(e)}", web.route.play(video, .None)))
+}
+
+fn App.adjacent_episode(a: App, next: bool) -> Option<core.EpisodeInfo> {
     let page = match a.player_page() { .Some(p) => p, .None => return .None }
     let video = match video_of(a.player_video()) { .Some(v) => v, .None => return .None }
     let here = match web.words.find_episode(page.details.seasons, video) { .Some(e) => e, .None => return .None }
@@ -743,8 +749,7 @@ fn App.neighbor(a: App, next: bool) -> Option<(str, str)> {
     if !next && at == 0 { return .None }
     let to = if next { at + 1 } else { at - 1 }
     if to >= order.len() { return .None }
-    let e = order[to]
-    .Some((web.text.glue([web.words.episode_code(e.episode), " · ", web.words.episode_name(e)]), web.route.play(web.text.glue([page.details.card.id.text(), ":", web.text.whole(e.episode.season.to_u64()), ":", web.text.whole(e.episode.episode.to_u64())]), .None)))
+    .Some(order[to].clone())
 }
 
 fn spaced_name(path: str) -> str {

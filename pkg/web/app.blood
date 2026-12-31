@@ -244,7 +244,7 @@ fn update(mut a: App, move msg: Msg, ev: web.js.Val, move reply: web.api.Reply) 
         .Player(m) => a.player_heard(move m, ev, reply),
         .Stage { n, m } => if n == a.stage.n { a.stage_heard(move m, ev, reply) } else { a.quiet = true },
         .Source(m) => a.source_heard(m, ev),
-        .AnyKey => a.stage_any_key(),
+        .AnyKey => a.stage_any_key(ev),
         .Filled => a.stage_filled(),
         .Seen => a.stage_visibility(),
         .Leaving => a.stage_hidden(),
@@ -287,11 +287,8 @@ fn key(mut a: App, ev: web.js.Val) needs { Page } {
 
 fn clicked(mut a: App, ev: web.js.Val) needs { Page } {
     a.quiet = true
-    let cast = a.cast_open()
     if a.title.menu && !ev.get("target").within(".get-wrap") { a.download_menu(false) }
-    a.picker_outside(ev)
-    a.stage.cast_closed = cast && !a.cast_open()
-    a.menu_outside(ev)
+    if !a.cast_open() { a.picker_outside(ev) }
     a.remotes_outside(ev)
 }
 
@@ -539,6 +536,7 @@ pub fn start() -> u64 needs { web.js.Js } {
     provide { Browser.Live, web.dom.Pen.Live(draft) } {
         history().set_text("scrollRestoration", "manual")
         let host = web.js.GLOBAL.get("location").get("hostname").to_text()
+        let route = here()
         let a = App {
             page: web.dom.mount(document.call("getElementById", [web.js.text("root")])),
             sheets: web.dom.mount(document.get("body")),
@@ -548,8 +546,8 @@ pub fn start() -> u64 needs { web.js.Js } {
             draft: at,
             local: host == "127.0.0.1" || host == "localhost" || host == "[::1]",
             href: web.js.GLOBAL.get("location").get("href").to_text(),
-            route: here(),
-            moving: here().is_player(),
+            moving: route.is_player(),
+            route,
         }
         a.hear("popstate", .Moved, false)
         a.hear("keydown", .Key, false)

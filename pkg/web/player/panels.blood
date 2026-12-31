@@ -1,16 +1,45 @@
 /// What opens beside or over the picture: the torrent's videos, the title's sources, playback details, and shortcuts.
 namespace web
 
-const PANEL: str = "absolute inset-y-0 right-0 z-30 flex w-88 max-w-full animate-appear flex-col bg-raised/95 inset-ring inset-ring-white/10 backdrop-blur-md motion-reduce:animate-none"
+/// One stable sliding surface, including for the TV picker, so changing a choice never restarts the slide.
+fn App.player_sheet(a: App) -> web.dom.Node needs { Page } {
+    let open = a.stage.panel != .Closed
+    let title = match a.stage.showing {
+        .Tracks => "Subtitles and sound", .More => "Speed and more", .Keys => "Keyboard shortcuts",
+        .Sources => "Sources", .Files => "Videos in this torrent", .Cast => "Play on TV", .Closed => "",
+    }
+    let kids: Vec<web.dom.Node> = [box("header", "", [say("h2", "", title), press("", a.on_stage(.CloseSheet), [], [txt("Done")])])]
+    match a.stage.showing {
+        .Tracks => kids.append_move(a.track_rows()),
+        .More => kids.append_move(a.more_rows()),
+        .Keys => kids.push(a.shortcuts_view()),
+        .Sources => kids.append_move(a.sources_panel()),
+        .Files => kids.push(a.files_panel()),
+        .Cast => {
+            kids.push(say("p", "", "Your place comes along, and this player closes."))
+            kids.push(picker_view(a))
+        }
+        .Closed => {}
+    }
+    el("aside", "p-sheet", [
+        set("role", "dialog"), set("aria-label", title), set_if(open, "data-overlay", ""), set_if(open, "data-on", title), set_if(!open, "inert", ""),
+    ], [div("sheet", kids).keyed(title)])
+}
 
-fn panel(label: [u8], title: [web.dom.Node], move close: Msg, body: web.dom.Node) -> web.dom.Node needs { Page } {
-    el("aside", PANEL, [set("aria-label", label), set("data-overlay", "")], [
-        div("flex items-center justify-between py-3 pr-3 pl-5", [
-            box("h2", "truncate text-sm font-medium text-ink", title),
-            press("relative hit-area flex size-8 items-center justify-center rounded-lg hover:bg-white/10", move close, [set("aria-label", "Close")], [svg(web.icon.X_MARK_16, "size-4 fill-soft")]),
-        ]),
-        body,
-    ])
+fn App.panel_focus(a: App) needs { Page } {
+    if a.stage.closing.is_some() {
+        let button = match a.stage.showing {
+            .Tracks => ".p-tracks", .More | .Keys => ".p-more", .Sources => ".p-src", .Files => ".p-files", .Cast => ".p-tv", _ => "#player",
+        }
+        focus_still(web.js.find(if a.tv && !a.covered() { button } else { "#player" }))
+        return
+    }
+    let sheet = web.js.find(".p-sheet")
+    sheet.set("scrollTop", web.js.num(0.0))
+    let choice = sheet.call("querySelector", [web.js.text("[aria-current=true], [aria-pressed=true]")])
+    if !choice.exists() { choice = sheet.call("querySelector", [web.js.text("button")]) }
+    focus_still(choice)
+    reveal(choice)
 }
 
 /// The words every name starts with, such as the show's title before each episode's number.
@@ -24,7 +53,7 @@ fn shared_start(names: Vec<str>) -> str {
 /// The other videos of a torrent, such as the episodes of a season.
 fn App.files_panel(a: App) -> web.dom.Node needs { Page } {
     let videos = a.stage.videos
-    if !a.stage.files || videos.is_empty() { return none() }
+    if videos.is_empty() { return none() }
     let shared = shared_start([spaced_name(f.path) for f in videos])
     let rows: Vec<web.dom.Node> = []
     let job = a.playing_job()
@@ -35,7 +64,7 @@ fn App.files_panel(a: App) -> web.dom.Node needs { Page } {
         let seen = match web.storage.position(a.stage.id, f.index) { .Some(p) => p.finished, .None => false }
         rows.push(box("li", "", [
             link_to(web.route.watch(a.stage.id, .Some(f.index)), true, "group/file flex items-start gap-2 rounded-lg px-3 py-2 text-sm hover:bg-white/10 aria-current:bg-white/10 pointer-coarse:py-3", [
-                set_if(here, "aria-current", "true"), if here { ready(a.on_stage(.PanelShown)) } else { web.dom.NO },
+                set_if(here, "aria-current", "true"),
             ], [
                 div("min-w-0 flex-1", [
                     say("div", "truncate font-medium text-ink", web.text.trim(whole[shared.len()..whole.len()])),
@@ -46,17 +75,15 @@ fn App.files_panel(a: App) -> web.dom.Node needs { Page } {
             ]),
         ]).keyed("${f.index}"))
     }
-    panel("Videos in this torrent", [txt(web.text.glue([shared, " "])), say("span", "font-normal text-pencil", web.text.glue([web.text.whole(videos.len()), " videos"]))], a.on_stage(.CloseFiles),
-        el("ul", "flex-1 overflow-y-auto px-2 pb-2", [set("role", "list")], rows))
+    el("ul", "", [set("role", "list")], rows)
 }
 
-/// The other sources of the film or episode, to switch to without leaving the player.
-fn App.sources_panel(a: App) -> web.dom.Node needs { Page } {
-    if !a.stage.sources { return none() }
-    let current = match a.player.current { .Some(c) => c.started.clone(), .None => return none() }
+fn App.sources_panel(a: App) -> Vec<web.dom.Node> needs { Page } {
+    let current = match a.player.current { .Some(c) => c.started.clone(), .None => return [] }
     let switching = match a.player.switching { .Finding { to } => to.id.text(), _ => "" }
-    panel("Sources", [txt("Sources")], a.on_stage(.CloseSources),
-        div("flex-1 overflow-y-auto overscroll-contain px-2 pt-1.5 pb-2", source_choices(a, .Player, current.release, current.ids(), switching)))
+    let kids: Vec<web.dom.Node> = [say("p", "", "The video goes on while another source gets ready.")]
+    kids.append_move(source_choices(a, .Player, current.release, current.ids(), switching))
+    kids
 }
 
 /// Playback details for the curious, behind `I`.
@@ -95,37 +122,19 @@ fn App.stats_view(a: App) -> web.dom.Node needs { Page } {
         }),
         ("Subtitles", subtitle),
     ]
-    let shown: Vec<web.dom.Node> = [
-        div("col-span-2 grid grid-cols-subgrid", [say("dt", "text-ink/60", r.0), say("dd", "truncate text-ink", r.1)]) for r in rows
-    ]
-    el("dl", "absolute top-20 left-(--edge-left) z-10 grid max-w-[calc(100%-(--spacing(6)))] animate-pop grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-xl bg-black/70 px-4 py-3 text-xs tabular-nums backdrop-blur-md motion-reduce:animate-none", [set("aria-label", "Playback details")], shown)
+    let shown: Vec<web.dom.Node> = []
+    for r in rows { shown.push(say("dt", "", r.0)); shown.push(say("dd", "", r.1)) }
+    el("dl", "p-stats", [set("aria-label", "Playback details")], shown)
 }
 
 /// Every keyboard shortcut of the player, behind `?`.
 fn App.shortcuts_view(a: App) -> web.dom.Node needs { Page } {
-    if !a.stage.sheet { return none() }
-    let groups: Vec<web.dom.Node> = []
+    let rows: Vec<web.dom.Node> = []
     for g in web.keys.shortcuts() {
-        let rows: Vec<web.dom.Node> = []
         for i in 0..g.keys.len() / 2 {
-            rows.push(div("flex items-baseline justify-between gap-4 border-t border-white/8 py-1.5 text-sm first:border-t-0", [
-                say("dt", "text-soft", g.keys[i * 2 + 1]),
-                box("dd", "shrink-0 font-medium whitespace-pre text-ink", [say("kbd", "font-sans", g.keys[i * 2])]),
-            ]))
+            rows.push(say("dt", "", g.keys[i * 2 + 1]))
+            rows.push(say("dd", "", g.keys[i * 2]))
         }
-        groups.push(el("section", "flex flex-col gap-1 first:row-span-2", [set("aria-label", g.title)], [
-            say("h3", "pb-1 text-xs font-medium text-pencil", g.title), box("dl", "flex flex-col", rows),
-        ]))
     }
-    el("div", "absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-4", [set("data-overlay", ""), on("click", a.on_stage(.CloseSheet))], [
-        el("div", "flex max-h-full w-full max-w-3xl animate-pop flex-col overflow-hidden rounded-2xl bg-neutral-900/90 inset-ring inset-ring-white/10 backdrop-blur-xl motion-reduce:animate-none", [
-            set("role", "dialog"), set("aria-modal", "true"), set("aria-labelledby", "shortcuts-title"), on("click", a.on_stage(.Inside)),
-        ], [
-            div("flex items-center justify-between py-3 pr-3 pl-6", [
-                el("h2", "text-base font-medium text-ink", [set("id", "shortcuts-title")], [txt("Keyboard shortcuts")]),
-                press("relative flex size-8 items-center justify-center rounded-lg hover:bg-white/10", a.on_stage(.CloseSheet), [set("aria-label", "Close"), ready(a.on_stage(.PanelShown))], [svg(web.icon.X_MARK_16, "size-4 fill-soft")]),
-            ]),
-            div("grid gap-x-10 gap-y-6 overflow-y-auto px-6 pb-6 sm:grid-cols-2", groups),
-        ]),
-    ])
+    box("dl", "p-keys", rows)
 }

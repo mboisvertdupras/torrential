@@ -15,10 +15,10 @@ fn about(r: core.Release) -> str {
 }
 
 fn App.covered(a: App) -> bool {
-    if !a.stage.on || a.stage_stuck() || a.stage.seen.ended || a.player.recovery is .Switching { .. } { return true }
+    if !a.stage.on || a.stage_stuck() || a.stage.seen.ended || a.player.recovery is .Switching { .. } | .Exhausted { .. } { return true }
     // A deliberate switch keeps its last frame, even if the person had paused it.
     if a.player.current is .Some(c) && !c.poster.is_empty() { return false }
-    !a.stage.seen.started && (a.stage.seen.waiting || a.stage.needs_click)
+    a.stage.needs_click || !a.stage.seen.started && a.stage.seen.waiting
 }
 
 fn App.cover_words(a: App, heading: (str, str)) -> web.dom.Node needs { Page } {
@@ -40,8 +40,11 @@ fn App.cover_words(a: App, heading: (str, str)) -> web.dom.Node needs { Page } {
             passed(a.player.coming[0].attempt.passed),
         ])
     }
+    if a.player.recovery is .Exhausted { error } {
+        return a.problem("No other source plays right now", .Some(error.clone()), none(), "", [txt("Still waiting on this one.")], .Player(.Look))
+    }
     let recovering = a.player.recovery is .Switching { .. }
-    if !recovering && a.stage_stuck() { return a.problems() }
+    if a.player.video.exists() && !recovering && a.stage_stuck() { return a.problems() }
     if a.stage.seen.ended { return a.ended_view() }
     if a.stage.needs_click && a.stage.seen.paused {
         return div("p-say", [
@@ -103,12 +106,16 @@ fn App.player_picture(a: App, logo: bool) -> web.dom.Node needs { Page } {
     artwork(web.api.art_url(id, kind), if logo { "logo" } else { "bg" }, "")
 }
 
+fn App.controls_shown(a: App) -> bool {
+    !a.stage.dismissed && (a.stage.awake || a.stage.on_controls || a.stage.seen.paused || a.stage.panel != .Closed || a.stage.scrub.is_some())
+}
+
 pub fn player_view(a: App) -> web.dom.Node needs { Page } {
     let cover = a.covered()
     let seen = a.stage.seen
     let play = a.stage.on && a.player.video.exists()
-    let sheet = a.stage.sheet || a.stage_covered()
-    let show = play && !cover && (a.stage.awake || a.stage.on_controls || seen.paused || sheet || a.stage.scrub.is_some())
+    let sheet = a.stage.panel != .Closed
+    let show = play && !cover && a.controls_shown()
     let heading = a.heading()
     let video = none()
     if a.player.current is .Some(current) {
@@ -116,7 +123,10 @@ pub fn player_view(a: App) -> web.dom.Node needs { Page } {
         attrs.append_move([set("playsinline", ""), set_if(!current.poster.is_empty(), "poster", current.poster), ready(a.on_stage(.Shown(.Video)))])
         video = el("video", "", attrs, []).keyed("${a.player.round}")
     }
-    let notice = if play && !cover { a.source_notice() } else { none() }
+    let notice: Option<web.dom.Node> = if play && !cover { a.source_notice() } else { .None }
+    let message = play && !cover && notice.is_none()
+    let offer = message && a.stage.credits == .Offer && a.player_kind() is .Episode && a.neighbor(true).is_some()
+    let hint = message && !offer && !sheet && !a.stage.hint.is_empty()
     let kids: Vec<web.dom.Node> = [
         div("p-back", []), video, el("canvas", "p-still", [set("hidden", "")], []),
         div("p-art", [a.player_picture(false), el("img", "from", [set("alt", "")], [])]),
@@ -133,9 +143,11 @@ pub fn player_view(a: App) -> web.dom.Node needs { Page } {
     ]
     if play {
         kids.append_move([
-            el("footer", "p-bottom", [set_if(!show || sheet, "inert", ""), on("pointerenter", a.on_stage(.OnControls)), on("pointerleave", a.on_stage(.OffControls))], [a.controls_view()]),
-            lines_view(a, show), a.stats_view(), notice, a.hint_view(cover),
-            a.files_panel(), a.sources_panel(), a.shortcuts_view(),
+            el("footer", "p-bottom", [set_if(!show || sheet, "inert", ""), on("pointerdown", a.on_stage(.Wake)), on("pointerenter", a.on_stage(.OnControls)), on("pointerleave", a.on_stage(.OffControls))], [a.controls_view()]),
+            lines_view(a), if cover { none() } else { a.stats_view() },
+            notice ?? none(), if offer { a.offer() } else { none() }, if hint { a.hint_view() } else { none() },
+            if sheet { el("div", "absolute inset-0", [on("click", a.on_stage(.CloseSheet))], []) } else { none() },
+            a.player_sheet(),
         ])
         if a.stage.jump is .Some(j) {
             let sign = if j.0 < 0.0 { "−" } else { "+" }
@@ -149,6 +161,8 @@ pub fn player_view(a: App) -> web.dom.Node needs { Page } {
     }
     el("main", "cinema", [
         set("id", "player"), set("tabindex", "-1"), set("data-player", ""), set_if(a.tv, "data-tv", ""),
+        set_if(a.stage.instant_until > 0.0, "data-still", ""),
+        set_if(notice.is_some() || offer || hint, "data-message", ""),
         set_if(cover, "data-cover", ""), set_if(show, "data-show", ""), set_if(sheet, "data-sheet", ""),
         set_if(cover && !seen.started && a.player.moved_until.is_none(), "data-fresh", ""), set_if(a.stage.impatient, "data-waits", ""),
         set_if(a.stage.pointed.is_some(), "data-preview", ""), on("pointermove", a.on_stage(.Wake)),
@@ -156,10 +170,9 @@ pub fn player_view(a: App) -> web.dom.Node needs { Page } {
 }
 
 /// An online track timed for another release can be early or late, which this says once, with the fix at hand.
-fn App.hint_view(a: App, stuck: bool) -> web.dom.Node needs { Page } {
-    if a.stage.hint.is_empty() || stuck || !a.stage.menu.is_empty() { return none() }
-    let small = "size-8 *:[svg]:size-4"
-    el("div", "absolute right-(--edge-right) bottom-28 z-10 flex animate-appear items-center gap-3 rounded-xl bg-black/70 py-2 pr-2 pl-4 text-sm text-ink backdrop-blur-md motion-reduce:animate-none", [
+fn App.hint_view(a: App) -> web.dom.Node needs { Page } {
+    el("div", "p-note", [
+        set("data-on", ""),
         set("role", "group"), set("aria-label", "Subtitle timing"),
     ], [
         div("flex flex-col", [
@@ -167,8 +180,8 @@ fn App.hint_view(a: App, stuck: bool) -> web.dom.Node needs { Page } {
             say("p", "text-xs text-ink/65", "Shift them with G and H, or here."),
         ]),
         div("flex items-center gap-1", [
-            control("Show subtitles 0.1 s earlier (G)", web.icon.MINUS_16, small, a.on_stage(.Shift(-0.1)), []),
-            control("Show subtitles 0.1 s later (H)", web.icon.PLUS_16, small, a.on_stage(.Shift(0.1)), []),
+            player_button("Show subtitles 0.1 s earlier (G)", web.icon.MINUS_16, "", a.on_stage(.Shift(-0.1))),
+            player_button("Show subtitles 0.1 s later (H)", web.icon.PLUS_16, "", a.on_stage(.Shift(0.1))),
         ]),
     ])
 }

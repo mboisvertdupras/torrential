@@ -5,13 +5,15 @@ html[data-playing] :is(#stage, #scrim, #top) { right: var(--bar, 0); }
 html[data-playing=covered] :is(#stage, #scrim, #root) { visibility: hidden; }
 
 #player { --side: max(clamp(16px, 3vw, 56px), env(safe-area-inset-left), env(safe-area-inset-right)); --base: 340px; --veil: rgb(12 10 8); position: fixed; inset: 0; z-index: 10; overflow: hidden; color: var(--soft); user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+/* Measure the opener before the first layout of the player, and never scroll a moving sheet into view. */
+#player:not([data-from]) { display: none; }
+#player { overflow: clip; }
 #player:not([data-on]) * { pointer-events: none !important; }
 #player:focus { outline: none; }
 #player [hidden] { display: none !important; }
 #player > * { position: absolute; }
 #player video, .p-still, .p-back, .p-hit, .p-dim { inset: 0; width: 100%; height: 100%; }
 #player video, .p-still { object-fit: contain; }
-.p-still { object-fit: cover; }
 .p-back { background: #000; }
 .p-art { background: radial-gradient(at 25% 80%, var(--raised), #000); }
 /* No frame of the film shows through the artwork while it is still arriving. */
@@ -37,7 +39,7 @@ html[data-playing=covered] :is(#stage, #scrim, #root) { visibility: hidden; }
 /* Only one layer fades in on the way in: two at once would let the picture dip into the dark. */
 [data-fresh][data-on] .p-art { transition: transform 460ms var(--ease-drawer), opacity 60ms linear, visibility 0s; }
 [data-fresh][data-on][data-from=page] .p-cover { transition: opacity 60ms linear; }
-#player:not([data-on]) > :is(.p-top, .p-bottom, .p-note, .p-next, .p-subs, .p-dim, .p-sheet, .p-stats, .p-flash, .p-jump) { opacity: 0 !important; pointer-events: none; transition: opacity 120ms ease; }
+#player:not([data-on]) > :is(.p-top, .p-bottom, .p-note, .p-next, [data-subtitles], .p-dim, .p-sheet, .p-stats, .p-flash, .p-jump) { opacity: 0 !important; pointer-events: none; transition: opacity 120ms ease; }
 
 /* The artwork with what is happening */
 .p-cover { inset: 0; overflow-y: auto; opacity: 0; visibility: hidden; transition: opacity 260ms ease, visibility 0s 260ms; background:
@@ -95,6 +97,8 @@ html[data-playing=covered] :is(#stage, #scrim, #root) { visibility: hidden; }
 .p-b:active { transform: scale(.94); }
 .p-b svg { width: 25px; height: 25px; stroke-width: 1.800; }
 .p-skip { position: relative; }
+.p-skip:last-child svg { transform: scaleX(-1); }
+.p-more svg { stroke-width: 3; }
 .p-skip::after { content: "10"; position: absolute; font-size: 10px; font-weight: 700; margin-top: 2px; }
 .p-bar { display: flex; align-items: center; gap: 4px; margin: 2px -10px 0; }
 .p-move { display: flex; align-items: center; gap: 8px; margin-right: 6px; }
@@ -176,9 +180,9 @@ html[data-playing=covered] :is(#stage, #scrim, #root) { visibility: hidden; }
 .p-sheet .sheet { padding: 22px 22px 40px; }
 .p-sheet .sheet > button, .p-sheet details > button { display: grid; grid-template-columns: 1fr auto; width: 100%; min-height: 48px; align-content: center; padding: 11px 16px; border-radius: 14px; }
 .p-sheet header button { height: 44px; padding: 0 10px; margin-right: -10px; color: var(--soft); font-weight: 560; }
-.p-sheet .sheet > button { text-align: left; }
-.p-sheet .sheet > button[aria-pressed=true], .p-sheet [aria-current=true] { background: var(--glass); }
-.p-sheet .sheet > button span { grid-column: 1; font-size: 14px; }
+.p-sheet :is(.sheet, details) > button { text-align: left; }
+.p-sheet :is(.sheet, details) > button[aria-pressed=true], .p-sheet [aria-current=true] { background: var(--glass); }
+.p-sheet :is(.sheet, details) > button span { grid-column: 1; font-size: 14px; }
 .p-sheet span:empty, .p-sheet em:empty { display: none; }
 .p-sheet h3 { margin: 24px 0 8px; padding: 0 16px; color: var(--pencil); font-size: 14px; font-weight: 560; }
 .p-sheet header + h3 { margin-top: 14px; }
@@ -267,6 +271,7 @@ html[data-playing=covered] :is(#stage, #scrim, #root) { visibility: hidden; }
   [data-from=card]:not([data-on]) :is(.p-art, video, .p-still) { transform: none; opacity: 0; transition: opacity 200ms ease; }
   .p-note, .p-next { transform: none; transition: opacity 200ms ease !important; }
   .p-sheet { transform: none; opacity: 0; transition: opacity 200ms ease, visibility 0s 200ms; } .p-sheet[data-on] { opacity: 1; transition: opacity 200ms ease; }
-  .p-subs, .p-subs p, .p-b, .p-knob i, .p-rail { transition: none; }
+  .p-subs, .p-subs p, .p-b, .p-knob i, .p-rail, .p-chips button { transition: none; }
+  .p-count i { animation: none; }
   .p-steps i { animation: none !important; }
 }
