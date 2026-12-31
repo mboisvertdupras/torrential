@@ -107,7 +107,7 @@ fn Owner.commit_queue(mut o: Owner, move next: Lineup) needs { Owning } fails { 
 fn Owner.shared_pack(o: Owner, i: u64) -> bool {
     if o.line.head() is .Some(q) && q.download is .Some(d) && d.before is .Some(old) && old.intent is .Running && !d.added.contains(d.files[0]) { return true }
     let wanted = o.jobs[i].wanted() ?? return false
-    for n in 0..wanted.len() { if wanted[n] && !o.line.needs_file(o.jobs[i].record.id, n.to_u32()) { return true } }
+    for n in 0..wanted.len() { if wanted[n] && !o.line.needs_file(o.jobs[i].record.id, n.to_u32(), false) { return true } }
     false
 }
 
@@ -241,12 +241,42 @@ fn Lineup.complete(l: Lineup, id: core.TorrentId, index: u32) -> bool {
     false
 }
 
-fn Owner.whole(o: Owner, video: core.VideoRef) -> Option<(core.TorrentId, u32)> {
+/// A check can revoke a whole video, as can a new selection. Finishing the download lists it again.
+fn Owner.reconsider(mut o: Owner, id: core.TorrentId, wanted: Vec<bool>, verified: Option<Vec<u64>>) needs { Owning } {
+    let next = o.line.clone()
+    for b in mut next.batches {
+        b.items.retain({ q =>
+            if q.finished.is_none() { return true }
+            let .Some(d) = q.download else { return true }
+            if d.id != id { return true }
+            let n = d.files[0].to_u64()
+            wanted[n] && !(verified is .Some(f) && f.get_cloned(n) != .Some(d.size))
+        })
+    }
+    if next.batches != o.line.batches { o.note_queue(move next) }
+}
+
+/// Ask only about the requested files: the next episode of a whole video's pack can still be downloading.
+fn Owner.present(mut o: Owner, i: u64, files: Vec<u32>) -> bool needs { std.sys.Clock } {
+    let c = o.jobs[i].chosen() ?? return false
+    let job = o.jobs[i]
+    for f in files {
+        let n = f.to_u64()
+        if !c.wanted[n] || job.blocked_by(f).is_some() { return false }
+        if !(job.record.intent is .Done { .. } || o.line.complete(job.record.id, f) || job.is_whole(f)
+            || job.record.files_verified is .Some(v) && v.get_cloned(n) == .Some(c.metainfo.files[n].size)) { return false }
+    }
+    c.wanted = [files.contains(n.to_u32()) for n in 0..c.wanted.len()]
+    (try o.reach.ask(job.record.dir, .Lost(c))) is .Ok(.Yes(false))
+}
+
+fn Owner.whole(mut o: Owner, video: core.VideoRef) -> Option<(core.TorrentId, u32)> needs { std.sys.Clock } {
     let (i, j) = o.line.place(video)?
     let q = o.line.batches[i].items[j]
     if q.finished.is_none() { return .None }
     let d = q.download.clone()?
-    .Some((d.id, d.files.get_cloned(0)?))
+    let file = d.files.get_cloned(0)?
+    if o.present(o.at(d.id)?, [file]) { .Some((d.id, file)) } else { .None }
 }
 
 /// Old `get <title>` downloads predate the queue. Only selected videos count, never a whole pack from its name.

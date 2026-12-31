@@ -85,8 +85,9 @@ fn Owner.clean_queue(mut o: Owner) needs { Owning } fails { core.Error } {
     o.wake_queue()
 }
 
-fn Lineup.needs_file(l: Lineup, id: core.TorrentId, n: u32) -> bool {
+fn Lineup.needs_file(l: Lineup, id: core.TorrentId, n: u32, unfinished: bool) -> bool {
     for b in l.batches { for q in b.items {
+        if unfinished && q.finished.is_some() { continue }
         if q.download is .Some(d) && d.id == id && d.files.contains(n) { return true }
     } }
     false
@@ -136,7 +137,7 @@ fn Owner.discard_copy(mut o: Owner, d: CopyOf) -> bool needs { Owning } fails { 
     let i = o.index(d.id)
     if o.draining.contains(d.id) || o.streamed_now(d.id) || o.holds.testing(d.id) || o.jobs[i].verify.is_some() { return false }
     let c = o.jobs[i].chosen() ?? return true
-    let gone = [n for n in d.files if n.to_u64() < c.wanted.len() && !o.line.needs_file(d.id, n)]
+    let gone = [n for n in d.files if n.to_u64() < c.wanted.len() && !o.line.needs_file(d.id, n, false)]
     let stay = [c.wanted[n] && !gone.contains(n.to_u32()) for n in 0..c.wanted.len()]
     let all = !stay.contains(true)
     if all {

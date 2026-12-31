@@ -650,12 +650,12 @@ fn Owner.space(mut o: Owner, dir: str) -> Option<Space> needs { std.sys.Clock } 
 fn Owner.get_by_hand(mut o: Owner, get: GetCommand) -> core.GetReply needs { host.FolderCalls, Owning } fails { core.Error } {
     let request = get.clone()
     let files: Vec<u32> = []
-    // A new selection by hand is not a request to drop the videos still in the queue or ready to play.
+    // Keep the files still downloading for the queue, but let get deselect a finished video.
     if !get.files.is_empty() && !o.line.batches.is_empty() && o.existing(get.source) is .Some(id) && o.at(id) is .Some(i) && o.jobs[i].metainfo is .Some(m) {
         let asked = daemon.layout.wanted(m, .Patterns(get.files.clone()))?
         for n in 0..asked.len() {
             if asked[n] { files.push(n.to_u32()) }
-            else if o.line.needs_file(id, n.to_u32()) { request.files.push(daemon.glob.escape(core.text.sanitize(m.files[n].path))) }
+            else if o.line.needs_file(id, n.to_u32(), true) { request.files.push(daemon.glob.escape(core.text.sanitize(m.files[n].path))) }
         }
     }
     let reply = o.get(request, .None, .Folder)?
@@ -800,6 +800,9 @@ fn Owner.get_existing(mut o: Owner, id: core.TorrentId, get: GetCommand, asked: 
         o.jobs[i].stats.piece_map = .None
     }
     if reopen { o.jobs[i].record.intent = .Running }
+    if recheck || previous.is_some() {
+        o.reconsider(id, plan.wanted, if recheck { o.jobs[i].record.files_verified.clone() } else { .None })
+    }
     if previous.is_some() && o.jobs[i].observed.in_engine() { o.order(.Select { id, wanted: plan.wanted.clone() }) }
     o.schedule()
     o.publish(id)
@@ -839,9 +842,9 @@ fn Owner.play(mut o: Owner, p: PlayCommand) -> (core.Job, Metainfo) needs { host
     let count = m.files.len()
     for f in p.files { if f.to_u64() >= count { fail see_files(name, "$name has $count files, so it has no file $f") } }
     if p.files.is_empty() { fail see_files(name, "play needs at least one file") }
-    if p.queue.is_none() && at.is_some() {
+    if p.queue.is_none() && at is .Some(i) {
         o.touch(id, p.files, p.title.is_none() || p.finish == Finish.Keep)?
-        if o.line.complete(id, p.files[0]) {
+        if o.line.complete(id, p.files[0]) && o.present(i, p.files) {
             o.pressed_play(id, p.finish)?
             return (o.view(id), m)
         }
