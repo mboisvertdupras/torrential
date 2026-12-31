@@ -49,6 +49,8 @@ pub struct GetCommand {
     pub max_size: Option<u64> = .None
     pub setup_max_size: Option<u64> = .None
     pub dry_run: bool = false
+    /// A queued play already checked the cap on the item, not on the whole selection.
+    pub queue: bool = false
 }
 
 @derive(Eq, Show)
@@ -62,6 +64,8 @@ pub struct PlayCommand {
     /// The title play this is part of. A play by hand has none.
     pub title: Option<TitlePlay> = .None
     pub finish: Finish
+    pub queue: Option<u64> = .None
+    pub card: Option<core.TitleCard> = .None
 }
 
 /// Where a play's new download goes. A play that joins a download leaves it where it is.
@@ -105,6 +109,9 @@ pub struct StreamFile {
 pub enum Shelving { Save(core.TitleCard), Unsave(core.TitleId) }
 
 pub linear enum Command {
+    Queue { edit: QueueEdit, reply: Reply<core.QueueReply> },
+    Advance { sample: Sample, reply: Reply<NextItem> },
+    Whole { video: core.VideoRef, reply: Reply<Option<(core.TorrentId, u32)>> },
     Resolve { prefix: core.HexPrefix, results: Vec<core.Release>, command: str, reply: Reply<Resolved> },
     Get { get: GetCommand, reply: Reply<core.GetReply> },
     Play { play: PlayCommand, reply: Reply<(core.Job, Metainfo)> },
@@ -118,7 +125,7 @@ pub linear enum Command {
     Cached { id: core.TorrentId, reply: Reply<Option<Metainfo>> },
     Status { refs: Vec<str>, reply: Reply<Vec<core.Job>> },
     WaitingFor { reply: Reply<Option<str>> },
-    Pause { refs: Vec<str>, reply: Reply<Vec<core.Change>> },
+    Pause { refs: Vec<str>, replacing: bool, reply: Reply<Vec<core.Change>> },
     Resume { refs: Vec<str>, all: bool, reply: Reply<Vec<core.Change>> },
     Remove { refs: Vec<str>, delete: bool, reply: Reply<Vec<core.Change>> },
     Verify { reference: str, repair: bool, reply: Reply<Vec<core.Change>> },
@@ -143,6 +150,9 @@ pub enum Ended {
 /// Answers a command that did not run with `e`.
 pub fn Command.refuse(move c: Command, e: core.Error) {
     match move c {
+        .Queue { reply, .. } => { let _ = reply.send(.Err(e.clone())) },
+        .Advance { reply, .. } => { let _ = reply.send(.Err(e.clone())) },
+        .Whole { reply, .. } => { let _ = reply.send(.Err(e.clone())) },
         .Resolve { reply, .. } => { let _ = reply.send(.Err(e.clone())) },
         .Get { reply, .. } => { let _ = reply.send(.Err(e.clone())) },
         .Play { reply, .. } => { let _ = reply.send(.Err(e.clone())) },

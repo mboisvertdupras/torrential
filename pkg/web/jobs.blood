@@ -55,8 +55,13 @@ fn App.link_is(mut a: App, now: Link) needs { Page } {
     if was == Link.Live { a.notice_rest() }
     if was == Link.Lost { a.notice_mounted() }
     if now == Link.Live { a.notice_ask() }
+    if now == Link.Lost { a.queue.revision = .None }
     // What there is to watch is asked for again when the engine comes back.
-    if (was == Link.Live || now == Link.Live) && a.home.shelf_shown && a.route is .Home { .. } { a.shelf_ask() }
+    if was == Link.Lost && now == Link.Live && a.route is .Home { .. } {
+        a.shelf_ask()
+        a.popular_ask()
+        if !a.home.selected.is_empty() { a.select_title(a.home.selected.clone()) }
+    }
 }
 
 fn newest_first(mut jobs: Vec<core.Job>) {
@@ -76,10 +81,12 @@ fn Jobs.sort(mut s: Jobs) {
     s.turns = [s.turn for _ in s.all]
 }
 
-/// Takes in what the engine said about one download. One that stays where it was costs the others nothing.
-fn Jobs.put(mut s: Jobs, move job: core.Job) {
+/// Takes in what the engine said about one download. Answers whether the count in the header changed.
+fn Jobs.put(mut s: Jobs, move job: core.Job) -> bool {
+    let active = is_active(job)
     match s.all.find_index({ j => j.id == job.id }) {
         .Some(at) => {
+            let was_active = is_active(s.all[at])
             let stays = s.all[at].added_at == job.added_at
             s.all[at] = job
             if stays {
@@ -88,10 +95,12 @@ fn Jobs.put(mut s: Jobs, move job: core.Job) {
             } else {
                 s.sort()
             }
+            active != was_active
         }
         .None => {
             s.all.push(job)
             s.sort()
+            active
         }
     }
 }
@@ -106,9 +115,16 @@ pub fn App.jobs_heard(mut a: App, m: JobsMsg, ev: web.js.Val) needs { Page } {
                 a.quiet = false
                 a.link_is(.Live)
             }
+            .Some(.Queue { revision, active }) => if !a.route.is_player() { a.queue_news(revision, active) },
             .Some(.Job { job }) => {
-                a.jobs.put(job)
-                a.quiet = false
+                let owned = a.queue.owns(job.id)
+                let progress = a.route is .Downloads && !owned && a.raw_progress(job)
+                let changed = a.jobs.put(job)
+                a.quiet = a.jobs.link == Link.Live && match a.route {
+                    .Downloads => owned || progress,
+                    .Home { .. } | .Title { .. } | .Devices => owned || !changed,
+                    _ => false,
+                }
                 a.link_is(.Live)
             }
             .Some(.Removed { id }) => {
@@ -117,9 +133,14 @@ pub fn App.jobs_heard(mut a: App, m: JobsMsg, ev: web.js.Val) needs { Page } {
                 a.quiet = false
                 a.link_is(.Live)
             }
-            .Some(.Heartbeat { .. }) => if a.jobs.link != Link.Live {
-                a.quiet = false
-                a.link_is(.Live)
+            .Some(.Heartbeat { .. }) => {
+                if a.jobs.link != Link.Live { a.quiet = false; a.link_is(.Live) }
+                // A failed read of an idle queue has no progress events to retry it.
+                if !a.route.is_player() { a.queue_read() }
+                if a.route is .Downloads && a.queue.shown.status is .Retrying { at } {
+                    let line = web.js.find("#retry-at")
+                    if line.exists() { line.get("firstChild").set_text("data", retry_words(at)) }
+                }
             },
             _ => {}
         },

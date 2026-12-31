@@ -24,6 +24,34 @@ fn there(path: str) -> bool needs { host.FolderCalls, std.os.Libc } { let e: Opt
 
 fn there_not(path: str) -> bool needs { host.FolderCalls, std.os.Libc } { !there(path) }
 
+fn replay_unlink(root: str) needs { Sys, Disk, FakeDisk } fails { std.sys.IoError } {
+    let folder = host.Folder.open(root)?
+    defer host.Folder.close(move folder)
+    let path = "$root/film"
+    write(path, "film")?
+    let pin = Pin { folder: folder.identity()?, file: host.identity(path)?, size: 4, permanent: true }
+    let aside = "$root/.torrential-${pin.file.inode}.deleting"
+    move_to(path, aside)
+    write("$root/other", "mine")?
+    let trash = Trash.At("$root/trash")
+    expect((try discard_one(trash, folder, "film", path, pin, InUse {})) is .Ok(.None))
+    expect(!there(aside))
+    move_to("$root/other", aside)
+    expect((try discard_one(trash, folder, "film", path, pin, InUse {})) is .Err(.For(_)))
+    expect(read(aside) == "mine" && !there(path))
+    write(path, "film")?
+    let fresh = Pin { file: host.identity(path)?, ..pin }
+    FakeDisk.no_safe_move()
+    expect((try discard_one(trash, folder, "film", path, fresh, InUse {})) is .Err(.For(_)))
+    expect(read(path) == "film" && there("$root/trash/info"))
+}
+
+test "queue: replay finishes a permanent move, not a stranger, and an unsafe move falls back to the Trash" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio, std.os.Libc, host.Disk } {
+        provide { Disk.Fake(plain_disk()) } { with_folder({ root => replay_unlink(root)? })? }
+    }
+}
+
 fn names_in(dir: str) -> Vec<str> needs { host.FolderCalls, std.os.Libc } {
     let out: Vec<str> = []
     let all: Option<Vec<Vec<u8>>> = try listed_in(dir)

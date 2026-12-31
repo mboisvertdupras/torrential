@@ -42,7 +42,7 @@ pub enum Look {
     Lineage,
     Measure(Option<Chosen>),
     Plan { metainfo: Metainfo, selection: core.Selection },
-    /// Whether a chosen file is gone, or shorter than the torrent says.
+    /// Which chosen files are gone or shorter than the torrent says.
     Lost(Chosen),
     /// Which chosen files are where 0.8.1 put them.
     Old(Chosen),
@@ -67,6 +67,7 @@ pub enum Found {
     Plan(Result<daemon.admission.Plan, core.Error>),
     Free(Option<core.Error>),
     Yes(bool),
+    Lost(Vec<u64>),
     Old(Vec<bool>),
     Places(Option<daemon.old_places.Places>),
     InUse(Result<InUse, str>),
@@ -280,7 +281,7 @@ fn seek(dir: str, move what: Look) -> Found needs { host.Bins, host.FolderCalls,
             }
         },
         .Plan { metainfo, selection } => .Plan(try daemon.admission.plan(metainfo, selection, dir)),
-        .Lost(c) => .Yes(lost(c, dir)),
+        .Lost(c) => .Lost(lost(c, dir)),
         .Old(c) => .Old(daemon.old_places.find(c.metainfo, dir, c.wanted)),
         .Places(m) => .Places(daemon.old_places.places(m, dir)),
         .Free { paths, id } => match (try daemon.admission.check_free(paths, id)) { .Ok(_) => .Free(.None), .Err(e) => .Free(.Some(e)) },
@@ -291,10 +292,11 @@ fn seek(dir: str, move what: Look) -> Found needs { host.Bins, host.FolderCalls,
     }
 }
 
-fn lost(c: Chosen, dir: str) -> bool needs { Disk } {
+fn lost(c: Chosen, dir: str) -> Vec<u64> needs { Disk } {
+    let missing: Vec<u64> = []
     for i in 0..c.metainfo.files.len() {
         let file = c.metainfo.files[i]
-        if c.wanted[i] && allocated_file_bytes(daemon.layout.path(c.metainfo, file, dir)) != Option.Some(file.size) { return true }
+        if c.wanted[i] && allocated_file_bytes(daemon.layout.path(c.metainfo, file, dir)) != Option.Some(file.size) { missing.push(i) }
     }
-    false
+    missing
 }

@@ -100,6 +100,7 @@ fn Owner.resume_named(mut o: Owner, refs: Vec<str>, all: bool) -> Vec<core.Chang
     let ids: Option<Vec<core.TorrentId>> = if all { .None } else { .Some(o.resolve_jobs(refs, "resume")?) }
     if !refs.is_empty() { o.adopt(ids ?? []) }
     let changes = o.resume(ids)?
+    o.raw_pause([id for c in changes if core.TorrentId.of_hex(c.id) is .Some(id)], false)
     // Starts the idle clock again for the plays it resumed.
     for c in changes { if c.result == core.ChangeResult.Resumed && core.TorrentId.of_hex(c.id) is .Some(id) { o.watched_now(id) } }
     changes
@@ -122,10 +123,12 @@ fn JobEntry.fits(j: JobEntry) fails { core.Error } { if j.selected_size() is .So
 fn Owner.resume(mut o: Owner, ids: Option<Vec<core.TorrentId>>) -> Vec<core.Change> needs { Owning } fails { core.Error } {
     let chosen: Vec<core.TorrentId> = []
     match ids {
-        .None => for job in o.jobs { if job.resumable() { let fits: Option<()> = try job.fits(); if fits.is_some() { chosen.push(job.record.id) } } },
+        .None => for job in o.jobs {
+            if job.resumable() && (o.queue_job(job.record.id) || (try job.fits()).is_ok()) { chosen.push(job.record.id) }
+        },
         .Some(ids) => for id in ids {
             let i = o.index(id)
-            if o.jobs[i].resumable() { o.jobs[i].fits()? }
+            if o.jobs[i].resumable() && !o.queue_job(id) { o.jobs[i].fits()? }
             chosen.push(id)
         },
     }
@@ -191,15 +194,17 @@ fn Owner.remove(mut o: Owner, removing: Vec<Removing>, delete: bool) -> Vec<core
                 c.path = tomb.path.clone()
                 changes.push(c)
             },
-            .Download(id) => {
+            .Download(id) | .Discarded(id) => {
                 let i = match o.at(id) { .Some(i) => i, .None => continue }
                 let name = o.jobs[i].record.name.clone()
                 let path = o.view(id).path
                 let tomb = Tombstone { id, name: name.clone(), path: path.clone(), removed_at: now }
-                let doom = o.doom(i, delete)
+                // The queue already handled each pinned file. In particular, do not then erase a whole adopted play.
+                let doom: Option<Doom> = if target is .Discarded(_) { .None } else { o.doom(i, delete) }
                 o.deleter.remove(mut o.store, tomb, doom, mut o.reach)?
                 let job = o.jobs[i].clone()
                 let _ = o.jobs.try_remove(i)
+                o.forgotten(id)
                 let _ = o.streamed.remove(id)
                 o.holds.end(id)
                 if job.observed.in_engine() { o.take_out(id) }
@@ -288,7 +293,7 @@ fn Owner.engine_event(mut o: Owner, event: EngineEvent) needs { host.FolderCalls
             if o.at(id) is .Some(i) {
                 o.jobs[i].sample(stats, std.sys.Clock.now())
                 let unsourced = o.jobs[i].unsourced_for()
-                if unsourced.is_some() && (unsourced ?? 0) >= o.config.stall_after { o.stop_unsourced(id) } else { o.publish(id) }
+                if !o.queue_job(id) && unsourced.is_some() && (unsourced ?? 0) >= o.config.stall_after { o.stop_unsourced(id) } else { o.publish(id) }
             }
         },
         .Finished { id } => {
@@ -313,6 +318,8 @@ fn Owner.engine_event(mut o: Owner, event: EngineEvent) needs { host.FolderCalls
         },
         .Interface { name, up } => {
             o.waiting_for = if up { .None } else { .Some(name.clone()) }
+            if o.line.settings.head.is_some() { o.note_queue(o.line.clone()) }
+            o.interrupt()
             for id in o.ids() { o.publish(id) }
         },
         .Removed { id } => {
@@ -400,6 +407,10 @@ fn Owner.drop_duplicate(mut o: Owner, id: core.TorrentId, original: core.Torrent
 
 /// Stops `id` with `error`.
 fn Owner.fail_job(mut o: Owner, id: core.TorrentId, error: core.Error) needs { Owning } {
+    if !o.stop.on && o.queue_job(id) && error.code == core.ErrorCode.DiskFull {
+        o.blocked_for_space(id, error)
+        return
+    }
     if o.stop.waiting.contains(id) { o.stop.unsaved = true }
     let i = match o.at(id) { .Some(i) => i, .None => return }
     o.jobs[i].verify = .None
@@ -431,6 +442,7 @@ fn Owner.fail_job(mut o: Owner, id: core.TorrentId, error: core.Error) needs { O
         }
     }
     o.publish(id)
+    if o.queue_job(id) { o.wake_queue() }
 }
 
 fn Owner.stop_unsourced(mut o: Owner, id: core.TorrentId) needs { Owning } {
@@ -475,6 +487,8 @@ fn still_writing(ids: Vec<core.TorrentId>, within: u64) -> core.Error {
 }
 
 fn Owner.resume_data(mut o: Owner, id: core.TorrentId, data: Vec<u8>, verified: Option<u64>, piece_map: Option<core.PieceMap>, files: Option<Vec<u64>>) needs { Owning } {
+    // A save from before a selection was reduced must not put the discarded pieces back.
+    if o.draining.contains(id) { return }
     let at = o.at(id)
     let last = match at { .Some(i) => o.jobs[i].observed is .InEngine(.Paused | .Finishing { writes_stopped: true }), .None => true }
     if last { let _ = o.stop.waiting.remove(id) }
@@ -499,6 +513,7 @@ fn Owner.resume_data(mut o: Owner, id: core.TorrentId, data: Vec<u8>, verified: 
         o.jobs[i].observed = .Absent
         o.take_out(id)
         o.publish(id)
+        if o.queue_job(id) { o.wake_queue() } else { o.collect_kept(id) }
         return
     }
     match (try o.store.save_resume(id, data, verified, map, files, daemon.log.now())) {
@@ -536,6 +551,7 @@ fn Owner.checked(mut o: Owner, id: core.TorrentId, damaged: u32, verified: u64, 
     o.jobs[i].record.piece_map = piece_map
     o.jobs[i].stats.piece_map = piece_map
     o.jobs[i].record.files_verified = .Some(files.clone())
+    if o.jobs[i].wanted() is .Some(wanted) { o.reconsider(id, wanted, .Some(files.clone())) }
     o.order(.SaveResume(id))
     let name = short(id)
     match o.jobs[i].record.intent.clone() {
@@ -584,7 +600,10 @@ fn Owner.schedule(mut o: Owner) needs { Owning } {
     let held = no_ids()
     for id in o.draining.to_vec_cloned() { let _ = held.insert(id) }
     for id in o.tending.leaving.keys_cloned() { let _ = held.insert(id) }
-    for id in to_start(o.jobs, held, o.config.max_active, o.streamed) { o.start(id) }
+    for d in o.line.settings.cleanup { let _ = held.insert(d.id) }
+    let priority = o.streamed.clone()
+    if o.line.head() is .Some(q) && q.job() is .Some(id) { let _ = priority.insert(id) }
+    for id in to_start(o.jobs, held, o.config.max_active, priority) { o.start(id) }
 }
 
 fn Owner.start(mut o: Owner, id: core.TorrentId) needs { Owning } {
@@ -674,6 +693,7 @@ fn Owner.tick(mut o: Owner) needs { host.FolderCalls, Owning } {
     o.finish_stop_if_done()
     o.save_progress(now)
     o.finish_deletions()
+    o.expire_queue()
     o.leave()
     o.tend_plays(now)
     o.prioritize(now)

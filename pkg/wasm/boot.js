@@ -1,5 +1,8 @@
-// The only JavaScript of the web app: it loads the WebAssembly the engine serves and lends it the
+// Loads the WebAssembly the engine serves and lends it the
 // browser. Everything here moves values across that border. What the app does is in Blood.
+import { artwork } from "./stage.js";
+
+globalThis.artwork = artwork(document.getElementById("stage"));
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 /** The values Blood has handles to. The first five never change. */

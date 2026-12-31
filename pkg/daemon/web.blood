@@ -34,6 +34,7 @@ pub fn answer(mut c: daemon.http.Connection, ctx: daemon.Ctx, request: daemon.ht
 /// The JSON that answers `request`.
 fn respond(ctx: daemon.Ctx, request: daemon.http.Request, route: str, asker: daemon.devices.Asker) -> str needs { daemon.http.Serving } fails { core.Error } {
     match (request.method, route) {
+        (.Get, "queue") | (.Post, "queue/add" | "queue/remove" | "queue/delete" | "queue/undo" | "queue/move" | "queue/pause" | "queue/retry") => queue(ctx, request, route, asker)?,
         (.Get, "me") => me(ctx, asker),
         (.Get, "devices") => devices_list(ctx, asker)?,
         (.Post, "devices/add") => devices_add(ctx, asker)?,
@@ -49,6 +50,7 @@ fn respond(ctx: daemon.Ctx, request: daemon.http.Request, route: str, asker: dae
         (.Post, "watched/forget") => forget(ctx, body<Forget>(request)?)?,
         (.Post, "library") => shelve(ctx, body<Shelve>(request)?)?,
         (.Get, "home") => core.json.encode(daemon.titles.home(ctx)?),
+        (.Get, "popular") => core.json.encode(daemon.titles.Catalog.popular(request.param("genre"))?),
         (.Post, "play") => core.json.encode(play(ctx, body<Play>(request)?)?),
         (.Get, "version") => core.json.encode(Version { version: ctx.version.clone(), notice: ctx.news.line() }),
         (.Get, "media") => {

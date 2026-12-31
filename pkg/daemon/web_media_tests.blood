@@ -375,6 +375,7 @@ fn follows_and_changes(ctx: Ctx, swarm: daemon.fake.Swarm) needs { Served } {
     let head = events.head()
     expect(head.status == 200 && head.header("content-type") == .Some("text/event-stream"))
     expect(events.event() == "{\"event\":\"snapshot\",\"jobs\":[]}")
+    expect(events.event().starts_with("{\"event\":\"queue\",\"revision\":"))
 
     let film = made(62, "film", [("film.mkv", GI), ("film.srt", 40_000)])
     swarm.publish(film)

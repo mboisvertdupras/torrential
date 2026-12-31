@@ -503,18 +503,94 @@ impl Wire for core.Job {
 }
 impl Wire for core.FileError { fn of(mut r: Reader, v: u32) -> core.FileError { core.FileError { index: need(mut r, v, "index"), path: need(mut r, v, "path"), error: need(mut r, v, "error") } } }
 /// What the downloads' event stream sends.
-pub enum Event { Snapshot { jobs: Vec<core.Job> }, Job { job: core.Job }, Removed { id: str }, Heartbeat }
+pub enum Event {
+    Snapshot { jobs: Vec<core.Job> }, Job { job: core.Job }, Removed { id: str }, Heartbeat,
+    Queue { revision: u64, active: Option<core.QueueProgress> },
+}
 impl Wire for Event {
     fn of(mut r: Reader, v: u32) -> Event {
         match r.words(r.member(v, "event")) {
             "snapshot" => .Snapshot { jobs: need(mut r, v, "jobs") },
             "job" => .Job { job: need(mut r, v, "job") },
             "removed" => .Removed { id: need(mut r, v, "id") },
+            "queue" => .Queue { revision: need(mut r, v, "revision"), active: maybe(mut r, v, "active") },
             "heartbeat" => .Heartbeat,
             _ => {
                 r.bad = true
                 .Heartbeat
             }
+        }
+    }
+}
+
+impl Wire for core.QueueProgress {
+    fn of(mut r: Reader, v: u32) -> core.QueueProgress {
+        core.QueueProgress {
+            video: need(mut r, v, "video"), job: need(mut r, v, "job"), verified: need(mut r, v, "verified"),
+            size: need(mut r, v, "size"), down_rate: need(mut r, v, "down_rate"), eta: maybe(mut r, v, "eta"),
+        }
+    }
+}
+
+impl Wire for core.QueueStatus {
+    fn of(mut r: Reader, v: u32) -> core.QueueStatus {
+        match r.words(r.member(v, "type")) {
+            "idle" => .Idle,
+            "paused" => .Paused,
+            "finding" => .Finding { video: need(mut r, v, "video") },
+            "downloading" => .Downloading { video: need(mut r, v, "video") },
+            "waiting_space" => .WaitingSpace { missing: need(mut r, v, "missing"), since: need(mut r, v, "since") },
+            "waiting_network" => .WaitingNetwork { interface: maybe(mut r, v, "interface") },
+            "retrying" => .Retrying { at: need(mut r, v, "at") },
+            _ => { r.bad = true; .Idle },
+        }
+    }
+}
+
+impl Wire for core.QueueSpace {
+    fn of(mut r: Reader, v: u32) -> core.QueueSpace { core.QueueSpace { free: need(mut r, v, "free"), keep: need(mut r, v, "keep") } }
+}
+
+impl Wire for core.QueueItem {
+    fn of(mut r: Reader, v: u32) -> core.QueueItem {
+        core.QueueItem {
+            video: need(mut r, v, "video"), name: maybe(mut r, v, "name"),
+            state: [core.QueueState.Waiting, .Active, .Failed][r.one_of(r.member(v, "state"), "waiting active failed")],
+            error: maybe(mut r, v, "error"), estimate: need(mut r, v, "estimate"), size: maybe(mut r, v, "size"),
+            verified: need(mut r, v, "verified"), job: maybe(mut r, v, "job"),
+        }
+    }
+}
+
+impl Wire for core.ReadyItem {
+    fn of(mut r: Reader, v: u32) -> core.ReadyItem {
+        core.ReadyItem { video: need(mut r, v, "video"), name: maybe(mut r, v, "name"), size: need(mut r, v, "size"), job: need(mut r, v, "job") }
+    }
+}
+
+impl Wire for core.QueueTitle {
+    fn of(mut r: Reader, v: u32) -> core.QueueTitle { core.QueueTitle { title: need(mut r, v, "title"), items: need(mut r, v, "items") } }
+}
+
+impl Wire for core.ReadyTitle {
+    fn of(mut r: Reader, v: u32) -> core.ReadyTitle { core.ReadyTitle { title: need(mut r, v, "title"), items: need(mut r, v, "items") } }
+}
+
+impl Wire for core.Queue {
+    fn of(mut r: Reader, v: u32) -> core.Queue {
+        core.Queue {
+            paused: need(mut r, v, "paused"), status: need(mut r, v, "status"), space: maybe(mut r, v, "space"),
+            titles: need(mut r, v, "titles"), ready: need(mut r, v, "ready"),
+            leaving: all(mut r, v, "leaving"),
+        }
+    }
+}
+
+impl Wire for core.QueueReply {
+    fn of(mut r: Reader, v: u32) -> core.QueueReply {
+        core.QueueReply {
+            queue: need(mut r, v, "queue"), added: maybe(mut r, v, "added"), skipped: maybe(mut r, v, "skipped"),
+            removed: maybe(mut r, v, "removed"), undo: maybe(mut r, v, "undo"),
         }
     }
 }

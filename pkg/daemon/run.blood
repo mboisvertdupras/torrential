@@ -387,6 +387,8 @@ fn parts(plan: Plan, signals: std.sys.SignalWatcher, ctx: Ctx, conns: Connection
         // One that cannot start ends the process before anyone hears of it.
         let _: Option<()> = try up.recv()
         let web = fork { serve_first(ctx, doors) }
+        let queue = fork { run_queue(ctx) }
+        defer queue.cancel()
         let naming = fork { ctx.devices.learn_names() }
         defer naming.cancel()
         let minding = fork { mind(ctx, plan.env, told, listening) }

@@ -190,13 +190,16 @@ test "fuzz: any JSON is read or refused" (seed: u64) {
     let t = Dice.of(seed)
     let hits = "{\"hits\":[{\"title\":\"A \\u00e9 \\ud83d\\ude00\",\"hash\":\"9b521219bc48550140a666f74a29048ed78e933b\",\"bytes\":18446744073709551615,\"seeders\":-1,\"categoryId\":[4000000,1.5e3],\"x\":{\"y\":[null,true,[]]}}]}"
     let meta = "{\"meta\":{\"id\":\"tt0063350\",\"type\":\"series\",\"name\":\"A&#x41;\",\"year\":1968,\"imdbRating\":\"7.85\",\"videos\":[{\"season\":0,\"episode\":4294967295}]}}"
+    let popular = "{\"metas\":[{\"id\":\"tt0063350\",\"name\":\"A\",\"genres\":[\"Drama\"],\"poster\":\"https://example.org/a\"}]}"
     for _ in 0..TRIALS {
-        for base in [hits.clone(), meta.clone()] {
+        for base in [hits.clone(), meta.clone(), popular.clone()] {
             let body = bent(mut t, bytes(base), ["{", "}", "[", "]", ",", ":", "\"", "\\", "\\u", "\\ud800", "null", "-0", "1e999", "1e-400", "18446744073709551616", "01", "\n", "é", "."])
             let rows: Result<Vec<Observation>, Unread> = try { knaben.parse(body)? }
             if rows is .Ok(all) { assert all.len() <= body.len() }
             let title: Result<Option<cinemeta.Described>, Unread> = try { cinemeta.described(body, title_id("tt0063350"))? }
             if title is .Ok(.Some(d)) { assert d.details.card.id == title_id("tt0063350") }
+            let cards: Result<Vec<Listed>, Unread> = try { cinemeta.listing(body, .Film, .Some("Drama"))? }
+            if cards is .Ok(all) { assert all.len() <= body.len() }
             let caps: Result<Vec<core.IndexerCategory>, indexers.Problem> = try { indexers.caps(body)? }
             assert caps is .Err(_)
         }

@@ -254,9 +254,8 @@ pub fn Catalog.art(c: Catalog, id: core.TitleId, kind: core.ArtKind) -> Picture 
     let lack: Lack = match c.address(id, kind)? {
         .None => .Unnamed,
         .Some(url) => if !c.picture_from.allows(url) { .Elsewhere } else {
-            let got: Result<Vec<u8>, FetchError> = try {
-                fetch(Ask { url: url.clone(), agent: .Browser, reach: .Pictures(c.picture_from.clone()), cap: LARGEST_PICTURE, until: std.sys.Clock.now() + LOOKUP_WITHIN })?
-            }
+            let ask = Ask { url: url.clone(), agent: .Browser, reach: .Pictures(c.picture_from.clone()), cap: LARGEST_PICTURE, until: std.sys.Clock.now() + LOOKUP_WITHIN }
+            let got: Result<Vec<u8>, FetchError> = try picture_bytes(ask, kind)
             match got {
                 .Ok(bytes) => {
                     if ImageFormat.of(bytes) is .Some(format) {
@@ -279,6 +278,19 @@ pub fn Catalog.art(c: Catalog, id: core.TitleId, kind: core.ArtKind) -> Picture 
     fail error
 }
 
+/// The large backdrop is meant for the full screen. A medium one can have the title printed across it.
+/// Try the larger size on the same host, leaving the catalog's own picture as the fallback.
+fn picture_bytes(ask: Ask, kind: core.ArtKind) -> Vec<u8> needs { Web, std.sys.Clock, std.tasks.Tasks } fails { FetchError } {
+    if kind == .Background && ask.url.host == "images.metahub.space" {
+        if core.text.after(ask.url.path, "/background/medium/") is .Some(rest) {
+            let large = ask.clone()
+            large.url = with_path(ask.url, "/background/large/$rest")
+            if (try fetch_once(large)) is .Ok(reply) && ImageFormat.of(reply.body).is_some() { return reply.body.clone() }
+        }
+    }
+    fetch(ask)?
+}
+
 /// IMDb's films and series for `words`, in its order.
 fn Catalog.suggested(c: Catalog, words: str, until: u64) -> Result<Vec<Listed>, FetchError> needs { Web, std.sys.Clock, std.tasks.Tasks } {
     try { imdb.listed(imdb.suggestions(c.imdb, as_asked(words), until)?) }
@@ -289,8 +301,52 @@ fn Catalog.listing(c: Catalog, kind: core.TitleKind, words: str, until: u64) -> 
     try {
         let url = at(c.cinemeta, "catalog/${cinemeta.segment(kind)}/top/search=${percent_all(as_asked(words))}.json")
         let body = fetch(Ask { url, agent: .Browser, cap: LARGEST_LISTING, until })?
-        cinemeta.listing(body, kind) catch { e => fail FetchError.Decode(e.why.clone()) }
+        cinemeta.listing(body, kind, .None) catch { e => fail FetchError.Decode(e.why.clone()) }
     }
+}
+
+@derive(core.Wire)
+pub struct Popular {
+    pub films: Vec<core.TitleCard>
+    pub series: Vec<core.TitleCard>
+    @core.Wire(omit_empty: true) pub offline: Option<bool> = .None
+}
+
+/// The two rows share a deadline, not a fate: one can come from disk while the other is new.
+pub fn Catalog.popular(c: Catalog, genre: Option<str>) -> Popular needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
+    let until = std.sys.Clock.now() + LOOKUP_WITHIN
+    let (films, series) = scope {
+        let films = fork { c.top(.Film, genre, until) }
+        let series = fork { c.top(.Series, genre, until) }
+        (std.tasks.Task.join_ok(move films), std.tasks.Task.join_ok(move series))
+    }
+    if films is .Err(e) && series is .Err(_) { fail cannot("list popular titles on Cinemeta", e) }
+    Popular {
+        films: c.remember(each_once(or_none(films))), series: c.remember(each_once(or_none(series))),
+        offline: if c.online { .None } else { .Some(true) },
+    }
+}
+
+/// Keep the whole listing, so a title page can also ask for just its genre without another trip to Cinemeta.
+fn Catalog.top(c: Catalog, kind: core.TitleKind, genre: Option<str>, until: u64) -> Result<Vec<Listed>, FetchError>
+    needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let segment = cinemeta.segment(kind)
+    let name = "popular/$segment.json"
+    let stale: Option<Vec<Listed>> = .None
+    if c.store.get(name) is .Some(kept) {
+        stale = try cinemeta.listing(kept.bytes, kind, genre)
+        if stale is .Some(cards) && kept.age() < FRESH_FOR { return .Ok(cards.clone()) }
+    }
+    if !c.online { return .Ok(stale ?? []) }
+    let fresh: Result<Vec<Listed>, FetchError> = try {
+        let url = at(c.cinemeta, "catalog/$segment/top.json")
+        let body = fetch(Ask { url, agent: .Browser, cap: LARGEST_LISTING, until })?
+        let cards = cinemeta.listing(body, kind, genre) catch { e => fail FetchError.Decode(e.why.clone()) }
+        let _ = c.store.put(name, body)
+        cards
+    }
+    if fresh is .Err(_) && stale is .Some(cards) { return .Ok(cards.clone()) }
+    fresh
 }
 
 /// The cards of `listed`, remembering each title's kind and poster address so its details and poster need no second

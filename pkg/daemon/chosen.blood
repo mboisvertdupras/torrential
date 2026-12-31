@@ -10,6 +10,9 @@ layer ChosenTitles(real: Option<std.sync.Shared<search.Catalog>>): daemon.titles
     fn search(words: str) -> Vec<core.TitleCard> fails { core.Error } {
         match real { .Some(t) => provide { daemon.titles.Catalog.Live(t) } { daemon.titles.Catalog.search(words)? }, .None => provide { daemon.fake.Films(true) } { daemon.titles.Catalog.search(words)? } }
     }
+    fn popular(genre: Option<str>) -> search.Popular fails { core.Error } {
+        match real { .Some(t) => provide { daemon.titles.Catalog.Live(t) } { daemon.titles.Catalog.popular(genre)? }, .None => provide { daemon.fake.Films(true) } { daemon.titles.Catalog.popular(genre)? } }
+    }
     fn title(id: core.TitleId) -> core.TitleDetails fails { core.Error } {
         match real { .Some(t) => provide { daemon.titles.Catalog.Live(t) } { daemon.titles.Catalog.title(id)? }, .None => provide { daemon.fake.Films(true) } { daemon.titles.Catalog.title(id)? } }
     }

@@ -7,7 +7,7 @@ pub const SECOND: u64 = 1_000_000_000
 const ETA_AFTER: u64 = 10_000_000_000
 
 /// What the person wants of a download, or how it ended.
-@derive(Eq, Show)
+@derive(Eq, Show, core.Wire) @core.Wire(tag: "intent")
 pub enum Intent {
     Running,
     Paused,

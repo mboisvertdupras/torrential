@@ -9,6 +9,7 @@ struct SwarmState {
     published: std.BTreeMap<core.TorrentId, TorrentFile> = std.BTreeMap.new()
     invent_from_magnets: bool = false
     rate: u64 = 0
+    alone: std.BTreeSet<core.TorrentId> = std.BTreeSet.new()
     damaged: std.BTreeMap<core.TorrentId, u32> = std.BTreeMap.new()
     unavailable: std.BTreeMap<core.TorrentId, u32> = std.BTreeMap.new()
     /// The torrents whose saves fail, with the error and how many did.
@@ -76,6 +77,9 @@ pub fn Swarm.close(move s: Swarm) { let Swarm { state } = s; let _ = std.sync.Mu
 pub fn Swarm.publish(s: Swarm, t: TorrentFile) { s.state.with { mut x => x.published.insert(t.info_hash.id(), t.clone()) } }
 
 pub fn Swarm.set_rate(s: Swarm, rate: u64) { s.state.with { mut x => x.rate = rate } }
+
+/// The last peer left. Unlike withholding pieces, this does not take back bytes already received.
+pub fn Swarm.disconnect(s: Swarm, id: core.TorrentId) { s.state.with { mut x => let _ = x.alone.insert(id) } }
 
 /// Takes the network interface torrents are bound to down, or brings it back.
 pub fn Swarm.interface(s: Swarm, name: str, up: bool) { s.state.with { mut x => x.interface = .Some((name.clone(), up)) } }
@@ -385,12 +389,13 @@ fn Engine.poll(mut e: Engine, swarm: Swarm, now: u64) {
             e.torrents[i].downloading = true
             e.events.push(.Activity { id, activity: .Downloading })
         }
-        let rate = match e.torrents[i].limit { .Some(limit) => std.num.min<u64>(rate, limit.to_u64()), .None => rate }
+        let alone: bool = swarm.state.with { mut x => x.alone.contains(id) }
+        let rate = if alone { 0 } else { match e.torrents[i].limit { .Some(limit) => std.num.min<u64>(rate, limit.to_u64()), .None => rate } }
         e.torrents[i].arrived = std.num.min<f64>(e.torrents[i].arrived + rate.to_f64() * dt, size.to_f64())
         let l = match e.torrents[i].landing(swarm) { .Some(l) => l, .None => continue }
         let done = l.verified >= size
         if stats_due || done {
-            e.events.push(.Stats { id, stats: daemon.Stats { verified: l.verified, piece_map: l.piece_map, missing: .Some(l.missing), down_rate: if done { 0 } else { rate }, up_rate: 0, peers: 3, seeds: 2 } })
+            e.events.push(.Stats { id, stats: daemon.Stats { verified: l.verified, piece_map: l.piece_map, missing: .Some(l.missing), down_rate: if done { 0 } else { rate }, up_rate: 0, peers: if alone { 0 } else { 3 }, seeds: if alone { 0 } else { 2 } } })
         }
         if done {
             e.torrents[i].finished = true

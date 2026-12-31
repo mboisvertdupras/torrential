@@ -3,7 +3,7 @@
 namespace daemon.http
 
 /// The events an answer sends, and how it writes them.
-struct Follows { events: daemon.server.JobEvents, form: Form }
+struct Follows { events: daemon.server.JobEvents, form: Form, queue: Option<u64> = .None }
 
 @derive(Copy, Eq, Show)
 pub enum Form {
@@ -41,6 +41,7 @@ fn Connection.put(mut c: Connection, event: core.Event) {
 /// Sends every event there is for a connection that follows them, and says what to wait for then.
 fn Connection.tell_all(mut c: Connection, ctx: daemon.Ctx) -> Pause needs { Serving } fails { Gone } {
     while c.flush()? {
+        if c.queue_news(ctx)? { continue }
         let told: daemon.server.Told = match std.mem.replace<Option<Follows>>(mut c.follows, .None) {
             .None => return .Over,
             .Some(f) => {
@@ -62,10 +63,28 @@ fn Connection.tell_all(mut c: Connection, ctx: daemon.Ctx) -> Pause needs { Serv
                 // A device that is removed hears of nothing more.
                 if c.must_close(ctx) { fail Gone {} }
                 c.put(event)
+                if event is .Snapshot { .. } && c.follows is .Some(f) { c.follows = .Some(Follows { events: f.events.clone(), form: f.form }) }
             }
         }
     }
     .Wait { writing: true, until: NEVER }
+}
+
+/// Progress is a snapshot, not a backlog. Even a slow tab gets the latest revision after a missed update.
+fn Connection.queue_news(mut c: Connection, ctx: daemon.Ctx) -> bool needs { Serving } fails { Gone } {
+    let .Some(f) = c.follows else { return false }
+    if f.form != Form.ServerSent { return false }
+    let news: Option<(u64, core.QueueEvent)> = ctx.hub.with { h =>
+        h.progress.with { mut p => if f.queue == .Some(p.0) { .None } else { .Some(p.clone()) } }
+    }
+    let .Some(p) = news else { return false }
+    if c.must_close(ctx) { fail Gone {} }
+    c.follows = .Some(Follows { queue: .Some(p.0), events: f.events.clone(), form: f.form })
+    let bytes: [u8] = "data: ${core.json.encode(p.1)}\n\n"
+    let rest = std.mem.replace<std.bytes.Bytes>(mut c.rest, std.bytes.Bytes.new())
+    c.frame_into(mut rest, bytes)
+    c.rest = rest
+    true
 }
 
 fn Connection.follow_none(mut c: Connection, ctx: daemon.Ctx) { if std.mem.replace<Option<Follows>>(mut c.follows, .None) is .Some(f) { f.events.end(ctx) } }

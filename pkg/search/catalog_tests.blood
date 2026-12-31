@@ -70,7 +70,7 @@ fn Site.catalog(s: Site, online: bool, dir: Option<str>) -> Catalog fails { core
 }
 
 /// A question to a catalog.
-enum Want { Search(str), Namesakes(core.TitleCard), Title(str), Art(str, core.ArtKind), Anime(core.TitleDetails), Languages(core.TitleDetails) }
+enum Want { Search(str), Popular(Option<str>), Namesakes(core.TitleCard), Title(str), Art(str, core.ArtKind), Anime(core.TitleDetails), Languages(core.TitleDetails) }
 
 /// What came of it, in the one field that fits.
 @derive(Eq, Show)
@@ -85,6 +85,7 @@ struct Got {
 fn Catalog.answer(c: Catalog, want: Want) -> Got needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
     match want {
         .Search(words) => Got { cards: c.search(words)? },
+        .Popular(genre) => Got { cards: c.popular(genre)?.films },
         .Namesakes(card) => Got { cards: c.namesakes(card)? },
         .Title(id) => Got { details: .Some(c.title(title_id(id))?) },
         .Art(id, kind) => Got { picture: .Some(c.art(title_id(id), kind)?) },
@@ -124,6 +125,21 @@ fn age_files(dir: str, days: i64) needs { std.sys.Fs, std.sys.Clock } fails { st
 }
 
 const NIGHT: str = "Night of the Living Dead"
+
+test "popular films in a genre come from the same listing, even when Cinemeta goes away" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = scratch("popular")
+        defer remove_scratch(dir)
+        let films = ok(bytes("{\"metas\":[{\"id\":\"tt0063350\",\"name\":\"A\",\"genres\":[\"Drama\"]},{\"id\":\"tt1727587\",\"name\":\"B\"}]}"))
+        let site = Site.open([in_turn("/catalog/movie/top.json", [films, status(503)])])?
+        defer site.close()
+        let c = site.catalog(true, .Some(dir.clone()))?
+        defer c.close()
+        assert card_ids(site.ask(c, .Popular(.None))?.cards) == [NOTLD, SINTEL_ID]
+        age_files(dir, 2)?
+        assert card_ids(site.ask(c, .Popular(.Some("Drama")))?.cards) == [NOTLD]
+    }
+}
 
 fn line_of(c: core.TitleCard) -> str {
     let kind = match c.kind { .Film => "film", .Series => "series" }

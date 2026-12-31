@@ -30,6 +30,10 @@ pub struct PlayTitle {
     /// Where its download goes. A title played into the plays folder downloads in playing order to be watched; one played into a
     /// folder downloads as `get` downloads, to be kept.
     pub to: daemon.Destination = .Plays
+    /// The owner accepts a source only while it is still this item's turn.
+    pub queue: Option<u64> = .None
+    pub pack: bool = false
+    pub rejected: Vec<core.TorrentId> = []
 }
 
 @derive(Eq, Show)
@@ -72,7 +76,7 @@ pub fn play(ctx: daemon.Ctx, ask: PlayTitle, report: |core.AttemptEvent| -> ()) 
     let outcome: Outcome = match played { .Ok(p) => .Played(p), .Err(error) => .Failed { error, tried: w.tried.clone() } }
     report(outcome.step())
     if outcome is .Played(p) {
-        if ask.replace is .Some(old) { if old != p.job { let _: Option<Vec<core.Change>> = try ctx.pause([old.hex()]) } }
+        if ask.replace is .Some(old) && old != p.job { let _: Option<()> = try ctx.replaced(old) }
         if ask.leaving is .Some(old) { if old != p.job { ctx.let_go(old) } }
     }
     outcome
@@ -108,6 +112,7 @@ fn may_start(first: Option<core.Release>, ran: u64, over: bool) -> bool {
 /// Whether `ask` may try `release`: never the download it replaces, only the pinned release when one is, and never one whose name
 /// says a codec the screen does not decode, held here or not. A trial checks again once it knows the release's torrent.
 fn PlayTitle.may_try(ask: PlayTitle, release: core.Release) -> bool {
+    if release.id is .Torrent(id) && ask.rejected.contains(id) { return false }
     let replaced = match ask.replace { .Some(old) => release.id == .Torrent(old), .None => false }
     let wanted = match ask.pin { .Some(pin) => release.id == pin, .None => true }
     !replaced && wanted && ask.plays.takes_quality(release.quality())
@@ -141,8 +146,8 @@ fn Searching.close(move s: Searching) {
     let _ = std.sync.Mutex.into_inner(move ended)
 }
 
-fn Searching.run(s: Searching, ctx: daemon.Ctx, query: core.SearchQuery) needs { daemon.Working } {
-    let found: Result<core.SearchResult, core.Error> = try ctx.search_into(query, s.feed)
+fn Searching.run(s: Searching, ctx: daemon.Ctx, query: core.SearchQuery, queue: bool) needs { daemon.Working } {
+    let found: Result<core.SearchResult, core.Error> = try ctx.ranked_search(query, s.feed, queue)
     s.ended.with { mut e => e = .Some(found.clone()) }
     s.feed.with { f => f.over() }
 }
@@ -178,6 +183,9 @@ struct Trying {
     jobs: Vec<core.Job>
     ffmpeg: bool
     end: u64
+    whole: Option<(core.TorrentId, u32)> = .None
+    languages: Vec<core.Language> = []
+    chosen: Option<core.Language> = .None
 }
 
 /// A title play's way through its sources.
@@ -189,27 +197,36 @@ struct Walk {
 }
 
 fn Walk.through(mut w: Walk, ctx: daemon.Ctx, ask: PlayTitle, report: |core.AttemptEvent| -> ()) -> Played needs { Finding } fails { core.Error } {
-    let end = std.sys.Clock.now() + ctx.titles.timing.budget
+    // A queue has no player waiting. Bound each source, not the whole walk.
+    let end = if ask.queue.is_some() { std.u64.MAX } else { std.sys.Clock.now() + ctx.titles.timing.budget }
     if ask.replace is .Some(id) { ctx.titles.fail_release(.Torrent(id), .Stalled) }
     let title = ctx.titles.resolve(ask.video, daemon.log.now())?
     report(.Resolved { video: title.video.clone(), title: title.details.card.clone(), episode: title.episode.clone() })
     let jobs = ctx.jobs([])?
     let waiting_for = ctx.waiting_for()?
     let pin: Option<core.ReleaseId> = match ask.pin { .Some(pin) => .Some(listed_as(pin, jobs)), .None => .None }
-    let a = Trying { ask: PlayTitle { pin, ..ask.clone() }, title, jobs, ffmpeg: ask.plays.remux && ctx.ffmpeg.converts(), end }
+    let whole = ctx.whole(title.video)?
+    let a = Trying { ask: PlayTitle { pin, ..ask.clone() }, title, jobs, ffmpeg: ask.plays.remux && ctx.ffmpeg.converts(), end, whole }
+    if whole is .Some(d) && a.jobs.find_index({ j => j.id == d.0 }) is .Some(i) {
+        if holding(a.jobs[i], a.title.video, []) is .Some(r) && a.ask.may_try(r.0) && ask.player.reuses(r.0.quality(), a.ffmpeg) {
+            if w.try_source(ctx, a, r.0, 1, report)? is .Some(played) { return played }
+        }
+    }
     // While no peer can be reached, only a finished download plays.
     let healthy = [j.clone() for j in a.jobs if match j.status { .Error { .. } => false, .Done { .. } => true, _ => waiting_for.is_none() }]
     for release in ctx.titles.line(healthy, a.title.video, [], ask.player, a.ffmpeg) {
-        if release.failed.is_some() || !a.ask.may_try(release) || !ask.player.reuses(release.quality(), a.ffmpeg) { continue }
+        if release.failed.is_some() || !a.ask.may_try(release) || !ask.player.reuses(release.quality(), a.ffmpeg) || w.tried.any({ t => t.release == release.id }) { continue }
         if w.try_source(ctx, a, release, 1, report)? is .Some(played) { return played }
         break
     }
     if waiting_for is .Some(interface) { fail unreachable(interface) }
     let query = query(a.title, ctx.preferences(), ask.player)?
+    if query.wanted is .Some(wanted) { a.languages = wanted.languages.clone() }
+    a.chosen = query.profile.preferences.language.clone()
     let s = Searching.new()
     let played: Result<Played, core.Error> = .Err(given_up())
     scope {
-        let searching = fork { s.run(ctx, query) }
+        let searching = fork { s.run(ctx, query, ask.queue.is_some()) }
         played = try w.among(ctx, a, s, report)
         std.tasks.Task.cancel(move searching)
     }
@@ -219,7 +236,19 @@ fn Walk.through(mut w: Walk, ctx: daemon.Ctx, ask: PlayTitle, report: |core.Atte
 
 /// The sources to try next, of those `found` so far.
 fn Walk.up(w: Walk, ctx: daemon.Ctx, a: Trying, found: Found) -> Vec<core.Release> needs { std.sys.Fs, std.sys.Clock } {
-    next_up(a.ask, ctx.titles.line(a.jobs, a.title.video, found.releases, a.ask.player, a.ffmpeg), w.tried)
+    if !a.ask.pack { return next_up(a.ask, ctx.titles.line(a.jobs, a.title.video, found.releases, a.ask.player, a.ffmpeg), w.tried) }
+    let ranked = found.releases.clone()
+    ranked.sort_by { x, y => a.good_pack(y).cmp(a.good_pack(x)) }
+    next_up(a.ask, ctx.titles.line(a.jobs, a.title.video, ranked, a.ask.player, a.ffmpeg), w.tried)
+}
+
+fn Trying.good_pack(a: Trying, r: core.Release) -> bool {
+    if !(r.span is .Some(.Season(_) | .Seasons { .. } | .Complete)) || !(r.swarm is .Some(.Strong | .Fair)) || core.has_flag(r.flags, .Cam) { return false }
+    // Only the file list tells whether this episode fits under the cap.
+    if !a.ask.player.reuses(r.quality(), a.ffmpeg) { return false }
+    let spoken = r.spoken ?? core.Spoken.named_in(r.name, [])
+    let wanted: Vec<core.Language> = match a.chosen { .Some(l) => [l.clone()], .None => a.languages.clone() }
+    wanted.is_empty() || !(spoken.heard(wanted, a.languages) is .Elsewhere)
 }
 
 /// Tries what the search `s` finds.
@@ -228,11 +257,14 @@ fn Walk.among(mut w: Walk, ctx: daemon.Ctx, a: Trying, s: Searching, report: |co
     loop {
         let ran = std.sys.Clock.now() - s.started
         let up = w.up(ctx, a, found)
-        if may_start(if up.is_empty() { .None } else { .Some(up[0].clone()) }, ran, found.over) { break }
+        if (!a.ask.pack || found.over) && may_start(if up.is_empty() { .None } else { .Some(up[0].clone()) }, ran, found.over) { break }
         let _ = s.next(ctx, mut found, if ran < STRONG_AFTER { .Some(STRONG_AFTER - ran) } else { .None })
         if std.tasks.scope_cancelled() { fail given_up() }
     }
     if found.releases.is_empty() && found.error is .Some(error) { fail error.clone() }
+    if a.ask.queue.is_some() && !found.sources.is_empty() && !found.sources.any({ s => s.outcome.is_ok() || s.outcome is .Irrelevant }) {
+        fail core.Error.new(.ProvidersUnavailable, "no index answered")
+    }
     report(.Searched { found: found.releases.len().to_u32(), sources: found.sources.clone() })
     while std.sys.Clock.now() < a.end {
         let up = w.up(ctx, a, found)
@@ -246,6 +278,9 @@ fn Walk.among(mut w: Walk, ctx: daemon.Ctx, a: Trying, s: Searching, report: |co
             while s.next(ctx, mut found, .Some(0)) {}
         }
         if std.tasks.scope_cancelled() { fail given_up() }
+    }
+    if w.tried.is_empty() && !a.ask.rejected.is_empty() {
+        fail core.Error.new(.NoSource, "no source of ${a.title.name()} kept sending data").hinted("try again later")
     }
     fail failure(a.title.name(), w.tried, a.ask.pin.is_some(), a.ask.replace.is_some())
 }
@@ -293,7 +328,7 @@ fn Walk.try_source(mut w: Walk, ctx: daemon.Ctx, a: Trying, release: core.Releas
     match tested {
         .Ok(started) => {
             let (job, file) = started
-            match (try ctx.played(job.id)) { .Ok(_) => {}, .Err(e) => { ctx.give_up(hold); fail e } }
+            if a.ask.queue.is_none() { match (try ctx.played(job.id)) { .Ok(_) => {}, .Err(e) => { ctx.give_up(hold); fail e } } }
             let video = a.title.video.clone()
             .Some(Played {
                 name: a.title.name(), release: release.clone(), job: job.id, file, resume_at: resume_from(ctx, video), hears: hears(a.title, ctx.preferences()), tried: w.tried.clone(), video,
@@ -301,6 +336,10 @@ fn Walk.try_source(mut w: Walk, ctx: daemon.Ctx, a: Trying, release: core.Releas
         }
         .Err(reason) => {
             ctx.give_up(hold)
+            if a.ask.queue.is_some() {
+                if reason is .TooLarge { error } | .Failed { error } && error.code is .DiskFull | .StorageError | .DaemonUnavailable | .Interrupted | .NetworkUnavailable { fail error.clone() }
+                if ctx.waiting_for()? is .Some(interface) { fail unreachable(interface) }
+            }
             ctx.titles.fail_release(release.id, reason)
             report(.Skipped { release: release.id, reason: reason.clone() })
             w.tried.push(core.Tried { release: release.id, reason })
@@ -330,6 +369,7 @@ fn test_source(ctx: daemon.Ctx, a: Trying, release: core.Release, asked: u64, ho
     }
     // A release found by its .torrent link names no torrent until the file is read.
     if a.ask.replace is .Some(stalled) { if download_of(ctx, source) == .Some(stalled) { fail .Stalled } }
+    if a.ask.rejected.contains(metainfo.info_hash.id()) { fail .Stalled }
     let number: Option<u32> = match a.title.video.episode { .Some(e) => core.absolute(a.title.details, e), .None => .None }
     let playable = video_of(metainfo, a.title.video.episode, number, a.ask.plays, ctx.ffmpeg.converts())?
     let video = metainfo.files[playable.video.to_u64()].clone()
@@ -339,16 +379,23 @@ fn test_source(ctx: daemon.Ctx, a: Trying, release: core.Release, asked: u64, ho
     report(.Check { check: .Start })
     let span: core.Span = release.span ?? match a.title.video.episode { .Some(e) => .Episode(e), .None => .Film }
     let files: Vec<u32> = [playable.video]
-    for s in playable.subtitles { files.push(s) }
+    for s in playable.subtitles {
+        // A pack may have subtitles for only some episodes. Never claim another one's files for the queue.
+        if a.ask.queue.is_some() && a.title.video.episode is .Some(e) && core.episode_in(metainfo.files[s.to_u64()].path, metainfo.name) is .Some(other) && e != other { continue }
+        files.push(s)
+    }
     let play = daemon.PlayCommand {
         source, to: a.ask.to.clone(), files, setup_max_size: ctx.preferences().max_size,
         title: .Some(daemon.TitlePlay { link: core.TitleLink { title: a.title.video.title.clone(), span, release: .Some(release.id) }, hold }),
         finish: match a.ask.to { .Plays => .Stream, .Folder(_) => .Keep },
+        queue: a.ask.queue, card: .Some(a.title.details.card.clone()),
     }
     let job = match (try ctx.start(play)) {
         .Ok(started) => started.0.clone(),
         .Err(error) => match error.code { .TooLarge | .DiskFull => fail .TooLarge { error }, _ => fail .Failed { error } },
     }
+    // First bytes and stalls of a queue trial are timed by its runner, not by wall time spent waiting for a slot.
+    if a.ask.queue.is_some() || a.whole == .Some((job.id, playable.video)) { return (job, playable.video) }
     ctx.fetch_end(job.id, playable.video, video.size)
 
     report(.Check { check: .FirstBytes })

@@ -115,13 +115,9 @@ pub fn hint_of(error: web.api.Error, classes: [u8]) -> web.dom.Node needs { Page
     if error.hint is .Some(hint) && !hint.is_empty() { say("p", classes, web.format.sentence(hint)) } else { none() }
 }
 
-@derive(Copy, Eq)
-pub enum Tab { Search, Downloads, Devices, Elsewhere }
-
 /// The top of every page but the player's.
-pub fn header(a: App, current: Tab) -> web.dom.Node needs { Page } {
-    let item = "rounded-lg px-2.5 py-1.5 text-sm font-medium text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:text-ink pointer-coarse:py-3"
-    let active = a.jobs.all.count { j => is_active(j) }
+pub fn header(a: App) -> web.dom.Node needs { Page } {
+    let active = if !a.queue.loaded { 0 } else { a.queue.remaining + a.jobs.all.count { j => is_active(j) && !a.queue.owns(j.id) } }
     let says = if a.jobs.link == Link.Lost {
         let words: Vec<web.dom.Node> = if a.local {
             [txt("The engine is not running. Start it with "), say("code", "font-mono", "torrential web"), txt(".")]
@@ -132,17 +128,20 @@ pub fn header(a: App, current: Tab) -> web.dom.Node needs { Page } {
     } else {
         notice_view(a)
     }
-    box("header", "flex flex-wrap items-center justify-between gap-x-2 py-4 pointer-coarse:py-2", [
-        link("/", "rounded-lg text-base font-semibold tracking-tight text-ink pointer-coarse:py-2.5", [], [txt("torrential")]),
-        // A line about the engine. On a phone it takes a row of its own under the navigation.
-        div("min-w-0 max-sm:order-last max-sm:basis-full sm:flex-1", [says]),
-        el("nav", "-mr-2.5 flex shrink-0 items-center gap-1", [set("aria-label", "Main")], [
-            link("/", item, [set_if(current == Tab.Search, "aria-current", "page")], [txt("Search")]),
-            link("/downloads", item, [set_if(current == Tab.Downloads, "aria-current", "page")], [
+    el("header", "cinema", [set("id", "top")], [
+        link("/", "wordmark", [], [txt("torrential")]),
+        el("nav", "", [set("aria-label", "Main")], [
+            link("/", "", [set("id", "nav-home"), set_if(a.route is .Home { .. }, "aria-current", "page")], [txt("Home")]),
+            link("/downloads", "", [set("id", "nav-dl"), set_if(a.route is .Downloads, "aria-current", "page"), set_if(a.queue.shown.status is .WaitingSpace { .. }, "data-full", "")], [
                 txt("Downloads"),
-                if active > 0 { say("span", "text-action tabular-nums", web.text.glue([" ", web.text.whole(active)])) } else { none() },
+                if active > 0 { say("b", "", web.text.whole(active)) } else { none() },
             ]),
-            if a.on_mac { link("/devices", item, [set_if(current == Tab.Devices, "aria-current", "page")], [txt("Devices")]) } else { none() },
+            if a.on_mac { link("/devices", "", [set_if(a.route is .Devices, "aria-current", "page")], [txt("Devices")]) } else { none() },
+        ]),
+        div("engine-line", [says]),
+        press("find", .Home(.Open), [set("aria-label", "Search")], [
+            svg("24l:M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0M16 16l4.5 4.5", "glyph"),
+            say("span", "", "Search"), say("kbd", "", "/"),
         ]),
     ])
 }

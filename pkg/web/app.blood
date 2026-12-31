@@ -25,6 +25,7 @@ pub enum Msg {
     Choose { owner: Owner, id: str },
     Remote(RemoteMsg),
     Jobs(JobsMsg),
+    Queue(QueueMsg),
     /// The engine said whether this browser is on its own machine.
     OnMac,
     Notice(NoticeMsg),
@@ -40,6 +41,7 @@ pub enum Msg {
     /// The engine answered about a title.
     TitleRead { id: str },
     Home(HomeMsg),
+    Cinema(CinemaMsg),
     Title(TitleMsg),
     Torrents(TorrentsMsg),
     Downloads(DownloadsMsg),
@@ -61,20 +63,18 @@ pub enum Msg {
 /// A piece of a page that is drawn again only when what it shows changed.
 @derive(Copy)
 pub enum Piece {
-    /// The first page's films and shows in progress.
-    GoingOn,
-    /// Its results, or what is saved.
-    Posters { results: bool },
-    Poster { results: bool, i: u64 },
+    /// The home page's rows and the grid in Search.
+    Rows,
+    Matches,
     /// A title's page under the header.
     Details,
-    /// The `i`th episode of the season that shows.
-    Episode { i: u64 },
+    Episodes,
     /// The torrent search's results.
     Results,
     Result { i: u64 },
     /// The `i`th download.
     Download { i: u64 },
+    Lineup,
 }
 
 /// A `setTimeout` or `setInterval` under way.
@@ -106,6 +106,7 @@ pub struct App {
     settled: u64 = 0
     remote: Remote = Remote {}
     jobs: Jobs = Jobs {}
+    queue: QueueBook = QueueBook {}
     on_mac: bool = false
     mac_asked: bool = false
     notice: Notice = Notice {}
@@ -121,6 +122,9 @@ pub struct App {
     kept: Kept = Kept {}
     home: HomePage = HomePage {}
     title: TitleView = TitleView {}
+    background: str = ""
+    lens: f64 = -1.0
+    moving: bool = false
     torrents: TorrentsPage = TorrentsPage {}
     downloads: DownloadsPage = DownloadsPage {}
     devices: DevicesPage = DevicesPage {}
@@ -171,13 +175,16 @@ pub fn leave_if_unpaired(status: u64) needs { Page } {
 /// Whether what a message changes shows only outside the parts of a page, or in those stamped with its own count.
 fn stands_apart(m: Msg) -> bool {
     m is .Net { .. } | .Jobs(_) | .Picture(_) | .Notice(_) | .Remote(_) | .Key | .AnyKey | .Click | .Focus | .FocusFirst
+        | .Queue(.Expire { .. }) | .Queue(.Grip(_))
 }
 
 fn update(mut a: App, move msg: Msg, ev: web.js.Val, move reply: web.api.Reply) needs { Page } {
     if !stands_apart(msg) { a.turn += 1 }
     match move msg {
         .Net { id, stage } => {
-            for next in move a.net.step(mut a.slots, id, stage, ev) {
+            let messages = a.net.step(mut a.slots, id, stage, ev)
+            if messages.is_empty() { a.quiet = true }
+            for next in move messages {
                 let (then, said) = move next
                 if said is .Answer { status, .. } { leave_if_unpaired(status) }
                 update(mut a, move then, ev, move said)
@@ -210,6 +217,7 @@ fn update(mut a: App, move msg: Msg, ev: web.js.Val, move reply: web.api.Reply) 
         },
         .Remote(m) => a.remote_heard(m, ev),
         .Jobs(m) => a.jobs_heard(m, ev),
+        .Queue(m) => a.queue_heard(move m, ev, reply),
         .OnMac => match (try reply.read<web.api.Me>()) { .Ok(me) => a.on_mac = me.asker == "mac", .Err(_) => a.mac_asked = false },
         .Notice(m) => a.notice_heard(m, reply),
         .Picture(m) => {
@@ -224,6 +232,7 @@ fn update(mut a: App, move msg: Msg, ev: web.js.Val, move reply: web.api.Reply) 
         .Remotes(m) => a.remotes_heard(move m, ev, reply),
         .TitleRead { id } => a.title_read(id, reply),
         .Home(m) => a.home_heard(move m, ev, reply),
+        .Cinema(m) => a.cinema_heard(m, ev),
         .Title(m) => a.title_heard(move m, ev, reply),
         .Torrents(m) => a.torrents_heard(move m, ev),
         .Downloads(m) => a.downloads_heard(move m, reply),
@@ -240,8 +249,29 @@ fn update(mut a: App, move msg: Msg, ev: web.js.Val, move reply: web.api.Reply) 
 
 fn key(mut a: App, ev: web.js.Val) needs { Page } {
     a.quiet = true
+    if !a.route.is_player() && !ev.get("defaultPrevented").truthy() {
+        let p = web.keys.Press.of(ev)
+        if a.title.menu && p.is_back() {
+            swallow(ev)
+            a.download_menu(false)
+            return
+        }
+        if p.is_back() && !a.cast_open() && (a.home.open || a.title.open) {
+            swallow(ev)
+            a.quiet = false
+            if a.home.open { a.close_search() } else { a.close_sources() }
+            return
+        }
+        if p.key == "/" && !p.held && !p.in_text && !a.home.open && !a.title.open && !(a.route is .Torrents { .. }) {
+            swallow(ev)
+            a.quiet = false
+            if a.title.menu { a.download_menu(false) }
+            a.home_heard(.Open, ev, .Broken)
+            return
+        }
+        if !a.tv && (a.home.open || a.route is .Home { .. } | .Title { .. }) { a.remote_pressed(ev) }
+    }
     match a.route {
-        .Home { .. } => slash(ev),
         .Torrents { .. } => {
             slash(ev)
             a.torrents_key(ev)
@@ -254,6 +284,7 @@ fn key(mut a: App, ev: web.js.Val) needs { Page } {
 fn clicked(mut a: App, ev: web.js.Val) needs { Page } {
     a.quiet = true
     let cast = a.cast_open()
+    if a.title.menu && !ev.get("target").within(".get-wrap") { a.download_menu(false) }
     a.picker_outside(ev)
     a.stage.cast_closed = cast && !a.cast_open()
     a.menu_outside(ev)
@@ -273,11 +304,17 @@ fn history() -> web.js.Val needs { Page } { web.js.GLOBAL.get("history") }
 
 /// Opens another page. One opened without `replace` knows the page before it is the app's, for `go_back`.
 pub fn navigate(mut a: App, to: str, replace: bool) needs { Page } {
+    if !replace && a.home.open && a.route is .Title { id, .. } && to == web.route.title(id, .None, .None) {
+        a.close_search()
+        return
+    }
+    if !replace && !a.route.is_player() { remember_place(a) }
     if replace {
         let _ = history().call("replaceState", [history().get("state"), web.js.text(""), web.js.text(to)])
     } else {
         let _ = history().call("pushState", [web.js.object([("inApp", web.js.TRUE)]), web.js.text(""), web.js.text(to)])
     }
+    if a.home.open && !replace { a.home.open = false; a.quiet = false }
     arrive(mut a)
 }
 
@@ -326,6 +363,11 @@ fn arrive(mut a: App) needs { Page } {
     a.scope += 1
     for owner in [Owner.Torrents, Owner.Title, Owner.Player] { a.stream_drop(owner) }
     a.field_leave()
+    a.home_leave()
+    a.title.open = false
+    a.title.menu = false
+    a.downloads.drag = .None
+    a.moving = true
     a.picker_leave()
     match a.route {
         .Devices => a.devices_leave(),
@@ -337,11 +379,16 @@ fn arrive(mut a: App) needs { Page } {
     a.jobs_stop()
     a.route = route
     mounted(mut a)
-    // 0.8.1 asks once more on a page opened from one whose downloads were live, and leaves that request at once.
+    let search = history().get("state").get("search")
+    if search.exists() && !a.home.open {
+        a.home.open = true
+        a.field_mounted(search.to_text())
+        a.home_look(a.field.text.clone())
+    }
+    // Ask again on a page opened from one whose downloads were live.
     if was_live && has_header(a) {
         a.notice_ask()
         a.notice_rest()
-        if a.route is .Home { .. } && a.home.shelf_shown { a.shelf_ask() }
     }
 }
 
@@ -349,6 +396,7 @@ fn has_header(a: App) -> bool { !(a.route is .Missing) && !a.route.is_player() }
 
 /// Starts the page of the route, with nothing yet on it.
 fn mounted(mut a: App) needs { Page } {
+    if a.route is .Missing { a.jobs_follow() }
     if has_header(a) {
         a.jobs_follow()
         a.notice_mounted()
@@ -371,7 +419,7 @@ fn mounted(mut a: App) needs { Page } {
 
 fn view(a: App) -> Vec<web.dom.Node> needs { Page } {
     let page = match a.route {
-        .Home { query } => home_view(a, query),
+        .Home { .. } => home_view(a),
         .Title { id, .. } => title_view(a, id),
         .Torrents { query, everything } => torrents_view(a, query, everything),
         .Downloads => downloads_view(a),
@@ -379,26 +427,27 @@ fn view(a: App) -> Vec<web.dom.Node> needs { Page } {
         .Play { .. } | .Watch { .. } => player_view(a),
         _ => box("main", "mx-auto flex min-h-dvh max-w-4xl flex-col items-start justify-center gap-2 px-page", [
             say("h1", "text-lg font-medium text-ink", "There is no page here"),
-            link("/", "relative hit-area rounded-sm text-sm text-action hover:text-ink", [], [txt("Go to search")]),
+            link("/", "relative hit-area rounded-sm text-sm text-action hover:text-ink", [], [txt("Go home")]),
         ]),
     }
     let bar = remotes_view(a)
     // Try again starts a title's page over.
     let round = if a.route is .Play { .. } { web.text.glue([" ", web.text.whole(a.player.round.to_u64())]) } else { "" }
-    [page.keyed(web.text.glue([a.route.place(), round])), bar.0, bar.1]
+    [if has_header(a) { header(a) } else { none() }, page.keyed(web.text.glue([a.route.place(), round])), bar.0, bar.1, search_overlay(a),
+        if a.route.is_player() { none() } else { queue_notices(a) }]
 }
 
 /// What a part of the page shows now.
 pub fn part_view(a: App, part: Piece) -> web.dom.Node needs { Page } {
     match part {
-        .GoingOn => going_on(a),
-        .Posters { results } => posters(a, results),
-        .Poster { results, i } => poster(a, results, i),
+        .Rows => home_rows(a),
+        .Matches => search_matches(a.home),
         .Details => details_view(a),
-        .Episode { i } => episode_part(a, i),
+        .Episodes => episodes_view(a),
         .Results => results_view(a),
         .Result { i } => result_part(a, i),
         .Download { i } => download_row(a, i),
+        .Lineup => lineup(a),
     }
 }
 
@@ -410,11 +459,12 @@ fn settle(mut a: App) needs { Page } {
             a.settled = a.turn
             if a.route is .Title { .. } { a.title_settle() } else { a.torrents_settle() }
         },
-        .Downloads => a.downloads_settle(),
+        .Downloads => { a.disk_seen(); a.downloads_settle() },
         .Play { .. } | .Watch { .. } => a.player_settle(),
         _ => {}
     }
     a.remotes_settle()
+    a.backdrop()
 }
 
 /// Draws the page, and lets the app hear what drawing told until there is no more to tell.
@@ -426,12 +476,18 @@ fn draw(mut a: App) needs { Page } {
         // Out of the app while its parts are drawn from the rest.
         let slots = std.mem.replace(mut a.slots, web.dom.Slots.new())
         let page = std.mem.replace(mut a.page, web.dom.unmounted())
+        let keep: Option<QueueFocus> = if (a.route is .Downloads || a.title.menu) && !a.moving { queue_focus() } else { .None }
         page.show(a, mut slots, view(a), mut told)
+        if keep is .Some(place) && active().is_none() { place.restore() }
         a.page = move page
         let sheets = std.mem.replace(mut a.sheets, web.dom.unmounted())
         sheets.show(a, mut slots, picker_sheet(a), mut told)
         a.sheets = move sheets
         a.slots = move slots
+        if a.moving {
+            a.moving = false
+            restore_place(a)
+        }
         let later = std.mem.take(mut a.later)
         if told.is_empty() && later.is_empty() { break }
         a.quiet = false
@@ -461,6 +517,7 @@ pub fn start() -> u64 needs { web.js.Js } {
     let at = std.hot.box_new(web.dom.Draft { tv, languages: names })
     let draft = web.dom.Drafts.of(at)
     provide { Browser.Live, web.dom.Pen.Live(draft) } {
+        history().set_text("scrollRestoration", "manual")
         let host = web.js.GLOBAL.get("location").get("hostname").to_text()
         let a = App {
             page: web.dom.mount(document.call("getElementById", [web.js.text("root")])),

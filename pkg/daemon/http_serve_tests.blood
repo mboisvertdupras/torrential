@@ -93,11 +93,13 @@ fn serve(root: str, setting: Setting, swarm: daemon.fake.Swarm, exposure: Exposu
         let owner = fork { own(lent, hub.share(), asks, answers, root, setting) }
         let engine = fork { with_hub(hub.share(), swarm) }
         let web = fork { accept_first(ctx, doors) }
+        let queue = fork { run_queue(ctx) }
         let later = fork { ctx.titles.run() }
         let ffmpeg = fork { ctx.ffmpeg.run() }
         let casting = fork { run_casts(ctx) }
         body(rig, ctx)
         casting.cancel()
+        queue.cancel()
         ctx.end()
         web.join_ok()
         std.tasks.Task.cancel(move later)
