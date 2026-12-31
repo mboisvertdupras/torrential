@@ -10,6 +10,8 @@ pub struct Hub {
     pub playing: Playing
     pub leases: Leases
     pub updates: Updates
+    pub queue: Bell
+    pub progress: std.sync.Mutex<(u64, core.QueueEvent)>
     numbers: std.sync.Mutex<u64>
 }
 
@@ -35,11 +37,14 @@ pub fn Hub.new() -> Hub {
     Hub {
         mail: std.sync.Channel.unbounded<Mail>(), engine: std.sync.Channel.unbounded<EngineLetter>(), seeds: std.sync.Channel.unbounded<SeedAsk>(),
         playing: Playing.new(), leases: Leases.new(), updates: Updates.new(), numbers: std.sync.Mutex.new<u64>(0),
+        queue: Bell.new(), progress: std.sync.Mutex.new<(u64, core.QueueEvent)>((0, .Queue { revision: 0, active: .None })),
     }
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { mail, engine, seeds, playing, leases, updates, numbers } = h
+    let Hub { mail, engine, seeds, playing, leases, updates, numbers, queue, progress } = h
+    queue.close()
+    let _ = std.sync.Mutex.into_inner(move progress)
     mail.close_drain({ move m => m.drop() })
     engine.close_drain({ move l => l.drop() })
     std.sync.Channel.release(move seeds)
@@ -54,6 +59,7 @@ fn Mail.drop(move m: Mail) { match move m { .Command(c) => c.refuse(stopping()),
 /// Takes no more mail for the owner, and answers what still waited that the engine stops.
 pub fn Hub.owner_over(h: Hub) {
     h.mail.close()
+    h.queue.ring()
     loop { match h.mail.try_recv() { .Ok(m) => m.drop(), .Err(_) => return } }
 }
 

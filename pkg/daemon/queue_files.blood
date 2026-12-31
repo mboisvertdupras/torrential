@@ -1,0 +1,171 @@
+/// An undo record is the item itself, with a deadline. Its file numbers name paths only through the checked file list.
+/// After the deadline the owner takes the files out of the selection before the deleter sees them.
+namespace daemon
+
+fn Owner.capture(mut o: Owner, mut d: CopyOf) needs { Disk, std.sys.Clock } fails { core.Error } {
+    let i = o.at(d.id) ?? return
+    let m = o.jobs[i].metainfo.clone() ?? return
+    let dir = daemon.layout.folder(m, o.jobs[i].record.dir)
+    let paths: Vec<str> = []
+    for n in d.files {
+        if n.to_u64() < m.files.len() && o.jobs[i].blocked_by(n).is_none() {
+            let file = m.files[n.to_u64()]
+            let path = daemon.layout.relative(m, file)
+            if daemon.files.join(dir, path) == daemon.layout.path(m, file, o.jobs[i].record.dir) { paths.push(path) }
+        }
+    }
+    if paths.is_empty() { return }
+    let .Pin(found) = o.reach.ask(dir, .Pin(paths))? else { fail other_answer() }
+    for f in found {
+        let .Ok(p) = f.pin else { continue }
+        for n in d.files {
+            if n.to_u64() >= m.files.len() || daemon.layout.relative(m, m.files[n.to_u64()]) != f.path { continue }
+            d.pins.push(FilePin { index: n, device: p.file.device, inode: p.file.inode, parent_device: p.folder.device, parent_inode: p.folder.inode, size: p.size })
+        }
+    }
+}
+
+fn Owner.pin_removals(mut o: Owner, mut next: Lineup) needs { Disk, std.sys.Clock } fails { core.Error } {
+    for b in mut next.batches {
+        for q in mut b.items {
+            if q.removed.is_none() { continue }
+            if q.download.clone() is .Some(d) && d.pins.is_empty() {
+                let copy = d.clone()
+                if q.finished.is_some() { copy.made = false }
+                o.capture(mut copy)?
+                q.download = .Some(copy)
+            }
+        }
+    }
+}
+
+fn Owner.expire_queue(mut o: Owner) needs { Owning } {
+    let due = o.runner.due ?? return
+    if o.stop.on || wall_ms() < due { return }
+    match (try o.clean_queue()) {
+        .Ok(_) => {},
+        .Err(e) => { daemon.log.say("the queue could not remove a download: ${e.line()}"); o.runner.due = .Some(wall_ms() + 5000) },
+    }
+}
+
+fn Owner.clean_queue(mut o: Owner) needs { Owning } fails { core.Error } {
+    if o.line.settings.cleanup.is_empty() {
+        let now = wall_ms()
+        let next = o.line.clone()
+        let cleanup: Vec<CopyOf> = []
+        for b in o.line.batches {
+            for q in b.items {
+                if q.removed is .Some(u) && now >= u.until && q.download is .Some(d) { cleanup.push(d.clone()) }
+            }
+        }
+        for b in mut next.batches {
+            b.items.retain({ q => !(q.removed is .Some(u) && now >= u.until) })
+        }
+        next.settings.cleanup = cleanup
+        o.commit_queue(move next)?
+    }
+    let d = o.line.settings.cleanup.get_cloned(0) ?? return
+    if o.has(d.id) && !o.discard_copy(d)? { o.runner.due = .Some(wall_ms() + 500); return }
+    // Removing the job also forgets its pending cleanup.
+    if o.line.settings.cleanup.get_cloned(0) == .Some(d) {
+        let next = o.line.clone()
+        let _ = next.settings.cleanup.try_remove(0)
+        o.commit_queue(move next)?
+    }
+    o.schedule()
+    o.wake_queue()
+}
+
+fn Lineup.needs_file(l: Lineup, id: core.TorrentId, n: u32) -> bool {
+    for b in l.batches { for q in b.items {
+        if q.download is .Some(d) && d.id == id && d.files.contains(n) { return true }
+    } }
+    false
+}
+
+/// A stale resume map can say the deleted episode is still here. Forget it in the transaction that cuts the selection.
+fn Store.reduce(s: Store, id: core.TorrentId, selection: core.Selection, intent: Intent, files: Vec<u64>) needs { std.sys.Fs } fails { core.Error } {
+    let verified: u64 = 0
+    for n in files { verified += n }
+    kept<()>(s.path, try { s.conn.transaction<()>({ mut tx =>
+        tx.run("UPDATE jobs SET selection = ?2 WHERE id = ?1", [hex(id), text(core.json.encode(selection))])?
+        put_intent(mut tx, id, intent)?
+        put_progress(mut tx, id, verified, .None, .Some(files.clone()))?
+        tx.run("DELETE FROM resume WHERE job = ?1", [hex(id)])?
+    })? })?
+}
+
+fn Owner.reduce_pack(mut o: Owner, i: u64, d: CopyOf, m: Metainfo, stay: Vec<bool>) needs { Owning } fails { core.Error } {
+    let paths = [daemon.glob.escape(core.text.sanitize(m.files[n].path)) for n in 0..stay.len() if stay[n]]
+    let selection: core.Selection = .Patterns(paths)
+    let intent = o.jobs[i].record.intent.clone()
+    // Only restore the old state when no other play has since asked for different files.
+    if d.restore && d.before is .Some(old) && daemon.layout.wanted(m, old.selection)? == stay {
+        selection = old.selection.clone()
+        intent = old.intent.clone()
+    }
+    if daemon.layout.wanted(m, selection)? != stay { fail core.Error.new(.PathConflict, "the files have names that select each other") }
+    let files: Vec<u64> = Vec.filled(stay.len(), 0)
+    for n in 0..stay.len() {
+        if stay[n] && (o.line.complete(d.id, n.to_u32()) || intent is .Done { .. }) { files[n] = m.files[n].size }
+    }
+    o.store.reduce(d.id, selection, intent, files)?
+    let r = o.jobs[i].record.clone()
+    r.intent = intent
+    r.selection = selection
+    r.verified = 0
+    for bytes in files { r.verified += bytes }
+    r.files_verified = .Some(files)
+    r.piece_map = .None
+    if o.jobs[i].observed.in_engine() { o.take_out(d.id); o.forget_pauses(d.id) }
+    o.jobs[i] = JobEntry.new(r, .Some(m.clone()), .Absent)
+    o.publish(d.id)
+}
+
+/// False until the engine has let go. Replaying this after a crash finds either the old selection or the reduced one.
+fn Owner.discard_copy(mut o: Owner, d: CopyOf) -> bool needs { Owning } fails { core.Error } {
+    let i = o.index(d.id)
+    if o.draining.contains(d.id) || o.streamed_now(d.id) || o.holds.testing(d.id) || o.jobs[i].verify.is_some() { return false }
+    let c = o.jobs[i].chosen() ?? return true
+    let gone = [n for n in d.files if n.to_u64() < c.wanted.len() && !o.line.needs_file(d.id, n)]
+    let stay = [c.wanted[n] && !gone.contains(n.to_u32()) for n in 0..c.wanted.len()]
+    let all = !stay.contains(true)
+    if all {
+        if o.jobs[i].observed.in_engine() {
+            if o.jobs[i].record.intent is .Running { o.pause([d.id], .None) }
+            o.take_out(d.id)
+            o.forget_pauses(d.id)
+            o.jobs[i].observed = .Absent
+            return false
+        }
+    } else if stay != c.wanted || d.restore && d.before is .Some(old) && old.intent != o.jobs[i].record.intent {
+        o.reduce_pack(i, d, c.metainfo, stay)?
+        if o.draining.contains(d.id) { return false }
+    }
+    let root = o.jobs[i].record.dir.clone()
+    let dir = daemon.layout.folder(c.metainfo, root)
+    let files: Vec<Pinned> = []
+    for pin in d.pins {
+        let n = pin.index
+        if !gone.contains(n) || o.jobs[i].blocked_by(n).is_some() { continue }
+        let file = c.metainfo.files[n.to_u64()]
+        let path = daemon.layout.relative(c.metainfo, file)
+        if daemon.files.join(dir, path) != daemon.layout.path(c.metainfo, file, root) { continue }
+        let permanent = d.made && d.added.contains(n) && pin.size <= file.size
+        files.push(Pinned { path, pin: .Ok(Pin { folder: identity(pin.parent_device.cast_signed(), pin.parent_inode.cast_signed()), file: identity(pin.device.cast_signed(), pin.inode.cast_signed()), size: pin.size, permanent }) })
+    }
+    let beside: Vec<str> = if all { daemon.layout.beside(c.metainfo, root) } else { [] }
+    let in_use = o.in_use_except(if all { .Some(d.id) } else { .None })
+    let discard = Look.Discard { trash: o.config.trash.clone(), files, in_use, beside }
+    match o.reach.ask(dir, discard)? {
+        .Discard(.Again { .. }) => return false,
+        .Discard(.Done(r) | .Refused(r)) => {
+            for k in r.kept { daemon.log.say("kept ${k.0}, for ${k.1}") }
+            for t in r.trashed { daemon.log.say("moved ${t.0} to the Trash") }
+            for path in r.deleted { daemon.log.say("deleted $path") }
+        },
+        _ => fail other_answer(),
+    }
+    if all { let _ = o.remove([.Download(d.id)], false)? }
+    true
+}

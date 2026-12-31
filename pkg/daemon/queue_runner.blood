@@ -1,0 +1,262 @@
+namespace daemon
+
+pub enum Sample {
+    Wake,
+    Bytes { turn: u64, job: core.TorrentId, files: Vec<u64>, first: u64 },
+    Failed { turn: u64, error: core.Error, no_data: bool },
+}
+
+pub enum NextItem {
+    Sleep(Option<u64>),
+    Find(daemon.titles.PlayTitle),
+    Watch { turn: u64, job: core.TorrentId },
+}
+
+/// There is one search or one file-progress request at a time. With nothing to do, not even a timer runs.
+fn run_queue(ctx: Ctx) needs { daemon.titles.Finding } {
+    let sample: Sample = .Wake
+    while !std.tasks.scope_cancelled() && !ctx.ended() {
+        let seen = ctx.hub.with { h => h.queue.count() }
+        let next = match (try ctx.ask<NextItem>({ move reply => .Advance { sample: sample.clone(), reply: move reply } })) {
+            .Ok(n) => n,
+            .Err(e) => {
+                if e.code == core.ErrorCode.DaemonUnavailable { return }
+                daemon.log.say("the queue waits: ${e.line()}")
+                NextItem.Sleep(.Some(5 * SECOND))
+            },
+        }
+        sample = .Wake
+        match next {
+            .Sleep(within) => { let _ = ctx.hub.with { h => h.queue.wait(seen, within) } },
+            .Find(ask) => {
+                sample = find_queued(ctx, ask, seen)
+                if sample is .Failed { error, .. } && error.code == core.ErrorCode.DaemonUnavailable { return }
+            },
+            .Watch { turn, job } => {
+                let _ = ctx.hub.with { h => h.queue.wait(seen, .Some(SECOND)) }
+                if std.tasks.scope_cancelled() { return }
+                let files = match (try ctx.ask_engine(.FileProgress(job))) { .Ok(.Progress(bytes)) => bytes, _ => [] }
+                sample = .Bytes { turn, job, files, first: ctx.titles.timing.first_bytes }
+            },
+        }
+    }
+}
+
+/// A move, pause or missing interface can interrupt even a long wait for a magnet. A late answer cannot start a job:
+/// the owner checks the turn again at play.
+fn find_queued(ctx: Ctx, ask: daemon.titles.PlayTitle, seen: u64) -> Sample needs { daemon.titles.Finding } {
+    let result = std.sync.Mutex.new<Sample>(.Wake)
+    scope {
+        let play = fork {
+            let outcome: Result<daemon.titles.Outcome, core.Error> = try ctx.while_open<daemon.titles.Outcome>({ => .Ok(daemon.titles.play(ctx, ask, { _ => {} })) })
+            if !std.tasks.scope_cancelled() {
+                let turn = ask.queue ?? 0
+                match outcome {
+                    .Err(error) => result.with { mut r => r = .Failed { turn, error: error.clone(), no_data: false } },
+                    .Ok(.Failed { error, tried }) if error.code != core.ErrorCode.Interrupted => {
+                        let no_data = tried.any { t => t.reason is .NoData { .. } | .NoFileList { .. } }
+                        result.with { mut r => r = .Failed { turn, error: error.clone(), no_data } }
+                    },
+                    _ => {},
+                }
+            }
+            ctx.hub.with { h => h.queue.ring() }
+        }
+        let _ = ctx.hub.with { h => h.queue.wait(seen, .None) }
+        play.cancel()
+    }
+    std.sync.Mutex.into_inner(move result)
+}
+
+fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fails { core.Error } {
+    if o.stop.on { fail stopping() }
+    if o.line.settings.paused || o.line.settings.head.is_none() { return .Sleep(.None) }
+    let now = std.sys.Clock.now()
+    if o.waiting_for.is_some() { o.runner.advancing = .None; return .Sleep(.None) }
+    if now < o.runner.retry { return .Sleep(.Some(o.runner.retry - now)) }
+    if o.runner.retry != 0 { o.runner.retry = 0; o.commit_queue(o.line.clone())? }
+    if sample is .Failed { turn, error, no_data } && turn == o.runner.turn && o.runner.job.is_none() {
+        match error.code {
+            .DiskFull => o.full(error)?,
+            .ProvidersUnavailable | .NetworkUnavailable | .FetchFailed | .StorageError => o.back_off()?,
+            _ => o.failed_item(error, no_data)?,
+        }
+        return .Sleep(.Some(0))
+    }
+    let q = o.line.head() ?? return .Sleep(.None)
+    let dir = o.queue_dir()
+    let space = o.space(dir) ?? return .Sleep(.Some(SECOND))
+    let changed = o.runner.space is .Some(s) && s.free != space.free
+    o.runner.space = .Some(core.QueueSpace { free: space.free, keep: reserve(space.total) })
+    if o.line.settings.full is .Some(f) {
+        if space.free < f.required {
+            if changed { o.commit_queue(o.line.clone())? }
+            return .Sleep(.Some(SECOND))
+        }
+        let next = o.line.clone()
+        next.settings.full = .None
+        o.commit_queue(move next)?
+    }
+    if q.download is .Some(d) {
+        let i = o.at(d.id) ?? return .Sleep(.Some(SECOND))
+        if o.jobs[i].record.intent is .Done { .. } || o.jobs[i].is_whole(d.files[0]) {
+            o.finished_item(d)?
+            return .Sleep(.Some(0))
+        }
+        if space.free < reserve(space.total) {
+            if (try daemon.admission.check_disk(space, 0, 0)) is .Err(e) { o.full(e)? }
+            return .Sleep(.Some(SECOND))
+        }
+        if q.held {
+            if o.jobs[i].record.intent is .Paused { let _ = o.resume(.Some([d.id]))? }
+            if o.line.settings.full.is_some() { return .Sleep(.Some(SECOND)) }
+            let next = o.line.clone()
+            let (a, b) = next.place(q.video) ?? fail stopping()
+            next.batches[a].items[b].held = false
+            o.commit_queue(move next)?
+        }
+        if o.jobs[i].record.intent is .Paused {
+            o.raw_pause([d.id], true)
+            return .Sleep(.None)
+        }
+        if sample is .Bytes { turn, job, files, first } && turn == o.runner.turn && job == d.id {
+            let before = o.runner.verified
+            let verified = files.get_cloned(d.files[0].to_u64()) ?? before
+            o.runner.verified = verified
+            if verified >= d.size && o.jobs[i].blocked_by(d.files[0]).is_none() {
+                o.finished_item(d)?
+                return .Sleep(.Some(0))
+            }
+            if q.trial && verified > 0 {
+                o.played(d.id)?
+                let next = o.line.clone()
+                let (a, b) = next.place(q.video) ?? fail stopping()
+                next.batches[a].items[b].trial = false
+                o.commit_queue(move next)?
+            }
+            if o.jobs[i].observed != Observed.InEngine(.Downloading) || o.slowed.contains(d.id) || files.is_empty() {
+                o.runner.advancing = .None
+            } else {
+                if verified != before || o.runner.advancing.is_none() { o.runner.advancing = .Some(now) }
+                if less(now, o.runner.advancing ?? now) >= (if q.trial { first } else { o.config.stall_after }) {
+                    o.reject(q, d, core.Error.new(.NoSource, "no more of ${q.video.text()} arrived"))?
+                    return .Sleep(.Some(0))
+                }
+            }
+            o.queue_news()
+        }
+        if o.jobs[i].record.intent.clone() is .Failed { error } {
+            // A blocked subtitle may be the only failure. Wait for the last per-file counts from the engine.
+            if o.jobs[i].observed.in_engine() { return .Watch { turn: o.runner.turn, job: d.id } }
+            o.reject(q, d, error)?
+            return .Sleep(.Some(0))
+        }
+        return .Watch { turn: o.runner.turn, job: d.id }
+    }
+    if !o.line.settings.cleanup.is_empty() { return .Sleep(.None) }
+    let pack = false
+    if q.video.episode is .Some(e) && o.line.at(q.video.title) is .Some(i) {
+        pack = o.line.batches[i].items.any({ other => other.waiting() && other.video.episode is .Some(another) && another.season == e.season && another != e })
+    }
+    .Find(daemon.titles.PlayTitle {
+        video: q.video.clone(), player: q.player, plays: core.Plays.browser(), to: .Folder(.None),
+        queue: .Some(o.runner.turn), pack, rejected: q.rejected.clone(),
+    })
+}
+
+fn Owner.back_off(mut o: Owner) needs { Owning } fails { core.Error } {
+    o.runner.delay = std.num.clamp<u64>(2 * o.runner.delay, 5 * SECOND, 300 * SECOND)
+    o.runner.retry = std.sys.Clock.now() + o.runner.delay
+    o.commit_queue(o.line.clone())?
+}
+
+fn Owner.failed_item(mut o: Owner, error: core.Error, no_data: bool) needs { Owning } fails { core.Error } {
+    let next = o.line.clone()
+    let video = next.settings.head ?? return
+    let (i, j) = next.place(video) ?? return
+    if no_data || !next.batches[i].items[j].rejected.is_empty() { o.runner.failures.push(video.clone()) } else { o.runner.failures = [] }
+    if o.runner.failures.len() >= 2 {
+        // Several dead swarms in a row may mean this machine lost its network, not that a whole series is dead.
+        for failed in o.runner.failures {
+            if next.place(failed) is .Some(p) {
+                next.batches[p.0].items[p.1].error = .None
+                next.batches[p.0].items[p.1].rejected = []
+                next.batches[p.0].items[p.1].replaced = false
+            }
+        }
+        next.settings.head = .None
+        o.runner.failures = []
+        o.commit_queue(move next)?
+        o.back_off()?
+    } else {
+        next.batches[i].items[j].error = .Some(error.clone())
+        o.commit_queue(move next)?
+    }
+}
+
+fn Owner.reject(mut o: Owner, q: Queued, d: CopyOf, error: core.Error) needs { Owning } fails { core.Error } {
+    let next = o.line.clone()
+    let (i, j) = next.place(q.video) ?? return
+    next.batches[i].items[j].rejected.push(d.id)
+    next.batches[i].items[j].download = .None
+    next.batches[i].items[j].trial = false
+    next.batches[i].items[j].verified = 0
+    if !q.trial { next.batches[i].items[j].replaced = true }
+    let left = d.clone()
+    left.files = d.added.clone()
+    left.restore = true
+    o.capture(mut left)?
+    next.settings.cleanup.push(left)
+    o.commit_queue(move next)?
+    if q.replaced && !q.trial { o.failed_item(error, true)? }
+}
+
+fn Owner.finished_item(mut o: Owner, d: CopyOf) needs { Owning } fails { core.Error } {
+    let next = o.line.clone()
+    let (i, j) = next.place(next.settings.head ?? return) ?? return
+    let copy = d.clone()
+    copy.before = .None
+    copy.pins = []
+    o.capture(mut copy)?
+    o.played(d.id)?
+    next.batches[i].items[j].download = .Some(copy)
+    next.batches[i].items[j].finished = .Some(wall_ms())
+    next.batches[i].items[j].trial = false
+    next.batches[i].items[j].held = false
+    o.runner.failures = []
+    o.commit_queue(move next)?
+}
+
+fn Owner.full(mut o: Owner, e: core.Error) needs { Owning } fails { core.Error } {
+    let next = o.line.clone()
+    let (i, j) = next.place(next.settings.head ?? return) ?? return
+    let id = next.batches[i].items[j].job()
+    next.batches[i].items[j].held = id.is_some()
+    // A write error has no admission plan. Measure now: the last sample may still show a nearly empty disk.
+    let required = if e.details is .Some(details) && details.space is .Some(s) { s.required } else {
+        let dir = o.queue_dir()
+        match o.space(dir) {
+            .Some(s) => {
+                o.runner.space = .Some(core.QueueSpace { free: s.free, keep: reserve(s.total) })
+                std.num.max<u64>(reserve(s.total), s.free + 1)
+            },
+            .None => reserve(0),
+        }
+    }
+    let since = match next.settings.full { .Some(f) => f.since, .None => daemon.log.now() }
+    next.settings.full = .Some(FullDisk { required, since })
+    o.runner.advancing = .None
+    o.commit_queue(move next)?
+    if id is .Some(id) && o.has(id) { o.pause([id], .None) }
+}
+
+fn Owner.blocked_for_space(mut o: Owner, id: core.TorrentId, e: core.Error) needs { Owning } {
+    match (try o.full(e)) { .Ok(_) => {}, .Err(error) => daemon.log.lost("save the wait for space", error.line()) }
+    if o.at(id) is .Some(i) && o.jobs[i].observed.in_engine() {
+        // A write error may have left checked but unwritten pieces. Never save them as progress.
+        o.jobs[i].observed = .Absent
+        o.take_out(id)
+        o.forget_pauses(id)
+    }
+    o.wake_queue()
+}
