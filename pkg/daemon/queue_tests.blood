@@ -113,6 +113,50 @@ fn write_one(r: Rig) needs { std.sys.Fs } {
     written(downloaded(r, "S01E01.srt"), 12)
 }
 
+test "queue: a new title job refuses partial and whole files left by rm" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            for size in [2048u64, 4096] {
+                rigged(0, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                    let t = small_pack()
+                    swarm.publish(t)
+                    ctx.hub.with { h => went(try { let _ = r.get(h, by_file(t), ["S01E01.mp4"])? }) }
+                    let _ = ctx.all_are(["downloading"])
+                    let file = downloaded(r, "S01E01.mp4")
+                    written(file, size)
+                    if size == 4096 { swarm.set_rate(GI); let _ = ctx.all_are(["done"]); swarm.set_rate(0) }
+                    let _ = ctx.remove([named(t)], false)?
+                    expect(exists(file))
+                    let _ = ctx.edit("add", ONE)?
+                    let _ = ctx.until_queue({ q => q.titles[0].items[0].state is .Failed })?
+                    let _ = ctx.edit("remove", SHOW)?
+                    settled()
+                    expect(ctx.jobs([])?.is_empty() && read(file) == "x".repeat(size))
+                }) })? })?
+            }
+        } })?
+    }
+}
+
+test "queue: a new job never owns an occupied destination even if the pack root looks free" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                swarm.publish(small_pack())
+                FakeDisk.file(downloaded(r, "S01E01.mp4"), 2048)
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.all_are(["downloading"])
+                write_one(r)
+                swarm.set_rate(1024)
+                let _ = ctx.until_queue({ q => q.titles[0].items[0].verified > 0 })?
+                let _ = ctx.edit("remove", SHOW)?
+                let _ = ctx.all_are([])
+                expect(exists("$root/trash/files/S01E01.mp4"))
+            }) })? })?
+        } })?
+    }
+}
+
 test "queue: a file substituted for a partial download before Remove is not ours to delete" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {

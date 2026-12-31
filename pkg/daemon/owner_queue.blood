@@ -322,7 +322,7 @@ fn Owner.collect_kept(mut o: Owner, id: core.TorrentId) needs { Owning } {
 }
 
 /// Record a trial before get can reopen a Done pack or start writing. A crash before get leaves an unstarted trial.
-fn Owner.begin_trial(mut o: Owner, id: core.TorrentId, m: Metainfo, p: PlayCommand, wanted: Vec<bool>) needs { Owning } fails { core.Error } {
+fn Owner.begin_trial(mut o: Owner, id: core.TorrentId, m: Metainfo, p: PlayCommand, wanted: Vec<bool>, into: Option<str>) needs { Owning } fails { core.Error } {
     let next = o.line.clone()
     let video = next.settings.head ?? fail stopping()
     let (i, j) = next.place(video) ?? fail stopping()
@@ -332,13 +332,14 @@ fn Owner.begin_trial(mut o: Owner, id: core.TorrentId, m: Metainfo, p: PlayComma
     let added = [n for n in p.files if !wanted[n.to_u64()]]
     let made = !o.has(id) || next.batches[i].items.any({ q => q.download is .Some(d) && d.id == id && d.made })
     let d = CopyOf { id, files: p.files.clone(), size: m.files[p.files[0].to_u64()].size, made, added }
-    if o.at(id) is .Some(k) {
+    let dir = if o.at(id) is .Some(k) {
         d.before = .Some(BeforeTrial { selection: o.jobs[k].record.selection.clone(), intent: o.jobs[k].record.intent.clone() })
-        if !d.added.is_empty() {
-            let dir = o.jobs[k].record.dir.clone()
-            let paths = [daemon.layout.path(m, m.files[n.to_u64()], dir) for n in d.added]
-            if o.reach.ask(dir, .Taken(paths))? is .Yes(true) { d.made = false }
-        }
+        o.jobs[k].record.dir.clone()
+    } else { o.folder_or_default(into) }
+    // A new job need not mean new files: rm can leave a previous download on disk.
+    if d.made && !d.added.is_empty() {
+        let paths = [daemon.layout.path(m, m.files[n.to_u64()], dir) for n in d.added]
+        d.made = o.reach.ask(dir, .Taken(paths))? is .Yes(false)
     }
     next.batches[i].items[j].download = .Some(d)
     next.batches[i].items[j].trial = true

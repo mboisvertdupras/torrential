@@ -868,7 +868,7 @@ fn Owner.play(mut o: Owner, p: PlayCommand) -> (core.Job, Metainfo) needs { host
     let (dir, home): (Option<str>, Home) = if absent { o.destination(id, p.to)? } else { (.None, .Folder) }
     let made: Option<Linked> = if absent { match p.title { .Some(t) => .Some(Linked { link: t.link.clone(), played: false }), .None => .None } } else { .None }
     let get = GetCommand { source: p.source.clone(), dir: dir.clone(), files: patterns, setup_max_size: p.setup_max_size, queue: p.queue.is_some() }
-    if p.queue.is_some() { o.begin_trial(id, m, p, wanted)? }
+    if p.queue.is_some() { o.begin_trial(id, m, p, wanted, dir)? }
     let id = match (try o.start_play(id, m, get, made, home)) {
         .Ok(id) => id,
         .Err(e) => {
