@@ -166,6 +166,6 @@ fn Owner.discard_copy(mut o: Owner, d: CopyOf) -> bool needs { Owning } fails { 
         },
         _ => fail other_answer(),
     }
-    if all { let _ = o.remove([.Download(d.id)], false)? }
+    if all { let _ = o.remove([.Discarded(d.id)], false)? }
     true
 }

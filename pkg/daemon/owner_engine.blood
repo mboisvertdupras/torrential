@@ -123,7 +123,9 @@ fn JobEntry.fits(j: JobEntry) fails { core.Error } { if j.selected_size() is .So
 fn Owner.resume(mut o: Owner, ids: Option<Vec<core.TorrentId>>) -> Vec<core.Change> needs { Owning } fails { core.Error } {
     let chosen: Vec<core.TorrentId> = []
     match ids {
-        .None => for job in o.jobs { if job.resumable() { let fits: Option<()> = try job.fits(); if fits.is_some() { chosen.push(job.record.id) } } },
+        .None => for job in o.jobs {
+            if job.resumable() && (o.queue_job(job.record.id) || (try job.fits()).is_ok()) { chosen.push(job.record.id) }
+        },
         .Some(ids) => for id in ids {
             let i = o.index(id)
             if o.jobs[i].resumable() && !o.queue_job(id) { o.jobs[i].fits()? }
@@ -192,12 +194,13 @@ fn Owner.remove(mut o: Owner, removing: Vec<Removing>, delete: bool) -> Vec<core
                 c.path = tomb.path.clone()
                 changes.push(c)
             },
-            .Download(id) => {
+            .Download(id) | .Discarded(id) => {
                 let i = match o.at(id) { .Some(i) => i, .None => continue }
                 let name = o.jobs[i].record.name.clone()
                 let path = o.view(id).path
                 let tomb = Tombstone { id, name: name.clone(), path: path.clone(), removed_at: now }
-                let doom = o.doom(i, delete)
+                // The queue already handled each pinned file. In particular, do not then erase a whole adopted play.
+                let doom: Option<Doom> = if target is .Discarded(_) { .None } else { o.doom(i, delete) }
                 o.deleter.remove(mut o.store, tomb, doom, mut o.reach)?
                 let job = o.jobs[i].clone()
                 let _ = o.jobs.try_remove(i)

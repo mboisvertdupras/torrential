@@ -39,7 +39,7 @@ const SLEEP: u64 = 3600 * SECOND
 
 /// What `rm` takes off the list: a download, or one already removed, which it answers for.
 @derive(Eq, Show)
-enum Removing { Download(core.TorrentId), Gone(Tombstone) }
+enum Removing { Download(core.TorrentId), Discarded(core.TorrentId), Gone(Tombstone) }
 
 /// A command waiting for a folder it looks in to answer.
 linear struct Parked { dir: str, since: u64, command: Command }
@@ -646,14 +646,20 @@ fn Owner.space(mut o: Owner, dir: str) -> Option<Space> needs { std.sys.Clock } 
 
 /// `get` as a person runs it, which makes a download under test theirs.
 fn Owner.get_by_hand(mut o: Owner, get: GetCommand) -> core.GetReply needs { host.FolderCalls, Owning } fails { core.Error } {
-    let reply = o.get(get, .None, .Folder, false)?
+    let request = get.clone()
+    let files: Vec<u32> = []
+    // A new selection by hand is not a request to drop the videos still in the queue or ready to play.
+    if !get.files.is_empty() && !o.line.batches.is_empty() && o.existing(get.source) is .Some(id) && o.at(id) is .Some(i) && o.jobs[i].metainfo is .Some(m) {
+        let asked = daemon.layout.wanted(m, .Patterns(get.files.clone()))?
+        for n in 0..asked.len() {
+            if asked[n] { files.push(n.to_u32()) }
+            else if o.line.needs_file(id, n.to_u32()) { request.files.push(daemon.glob.escape(core.text.sanitize(m.files[n].path))) }
+        }
+    }
+    let reply = o.get(request, .None, .Folder)?
     if !get.dry_run {
         o.adopt([reply.job.id])
         o.keep_play(reply.job.id)?
-        let files: Vec<u32> = []
-        if !get.files.is_empty() && o.jobs[o.index(reply.job.id)].wanted() is .Some(wanted) {
-            files = [n.to_u32() for n in 0..wanted.len() if wanted[n]]
-        }
         o.touch(reply.job.id, files, true)?
         o.collect_kept(reply.job.id)
     }
@@ -665,18 +671,18 @@ fn Owner.get_by_hand(mut o: Owner, get: GetCommand) -> core.GetReply needs { hos
 fn Owner.adopt(mut o: Owner, ids: Vec<core.TorrentId>) { for id in ids { o.holds.adopt(id) } }
 
 /// `title` links a download this creates to the title it is for, and `home` says where its files live.
-fn Owner.get(mut o: Owner, g: GetCommand, title: Option<Linked>, home: Home, queue: bool) -> core.GetReply needs { host.FolderCalls, Owning } fails { core.Error } {
+fn Owner.get(mut o: Owner, g: GetCommand, title: Option<Linked>, home: Home) -> core.GetReply needs { host.FolderCalls, Owning } fails { core.Error } {
     if !g.files.is_empty() { let _ = daemon.selection.compile(g.files)? }
     let selection: core.Selection = if g.files.is_empty() { .All } else { .Patterns(g.files.clone()) }
     let hash: core.InfoHash = match g.source {
         .Download(id) => {
             if !o.has(id) { fail daemon.resolve.no_download(id.hex()) }
-            return o.get_existing(id, g.source, selection, g.max_size, g.dry_run, queue)?
+            return o.get_existing(id, g, selection)?
         },
         .Magnet(m) => m.info_hash,
         .Torrent { metainfo, .. } => metainfo.info_hash,
     }
-    if o.find_job(hash)? is .Some(id) { return o.get_existing(id, g.source, selection, g.max_size, g.dry_run, queue)? }
+    if o.find_job(hash)? is .Some(id) { return o.get_existing(id, g, selection)? }
     let id = hash.id()
     let full: Option<Metainfo> = match g.source { .Torrent { metainfo, .. } => .Some(metainfo.clone()), _ => o.cached(id)? }
     let magnet: Option<Magnet> = match g.source { .Magnet(m) => .Some(m.clone()), _ => .None }
@@ -721,20 +727,21 @@ fn Owner.get(mut o: Owner, g: GetCommand, title: Option<Linked>, home: Home, que
     core.GetReply { outcome: if started { .Started } else { .Queued }, job: o.view(id), plan: public }
 }
 
-fn Owner.get_existing(mut o: Owner, id: core.TorrentId, source: Source, asked: core.Selection, max_size: Option<u64>, dry_run: bool, queue: bool) -> core.GetReply
+fn Owner.get_existing(mut o: Owner, id: core.TorrentId, get: GetCommand, asked: core.Selection) -> core.GetReply
     needs { Owning } fails { core.Error }
 {
     let i = o.index(id)
-    let cap = match max_size { .Some(bytes) => daemon.admission.Cap { bytes, from_setup: false }, .None => o.jobs[i].record.cap }
+    let dry_run = get.dry_run
+    let cap = match get.max_size { .Some(bytes) => daemon.admission.Cap { bytes, from_setup: false }, .None => o.jobs[i].record.cap }
     if !dry_run && o.jobs[i].metainfo.is_none() && cap != o.jobs[i].record.cap {
         o.store.set_cap(id, cap)?
         o.jobs[i].record.cap = cap
     }
-    if source is .Torrent { metainfo, .. } && o.jobs[i].metainfo.is_none() {
+    if get.source is .Torrent { metainfo, .. } && o.jobs[i].metainfo.is_none() {
         o.job_metadata(id, metainfo)
         // The torrent can turn out to be one that is on the list under another ID.
         if !o.has(id) {
-            if o.find_job(metainfo.info_hash)? is .Some(original) { return o.get_existing(original, .Download(original), asked, max_size, dry_run, queue)? }
+            if o.find_job(metainfo.info_hash)? is .Some(original) { return o.get_existing(original, GetCommand { source: .Download(original), ..get.clone() }, asked)? }
             fail daemon.resolve.no_download(id.hex())
         }
     }
@@ -760,7 +767,7 @@ fn Owner.get_existing(mut o: Owner, id: core.TorrentId, source: Source, asked: c
     }
     let dir = o.jobs[i].record.dir.clone()
     let plan = o.plan(m, selection, dir)?
-    if !queue { daemon.admission.check_size(plan.selected_size, cap, .None)? }
+    if !get.queue { daemon.admission.check_size(plan.selected_size, cap, .None)? }
     if !dry_run {
         daemon.admission.check_conflicts(plan)?
         o.check_claims(id, m, dir, plan.wanted, .None)?
@@ -810,7 +817,7 @@ fn Owner.lost_files(mut o: Owner, i: u64) -> bool needs { std.sys.Clock } fails 
 }
 
 fn Owner.play(mut o: Owner, p: PlayCommand) -> (core.Job, Metainfo) needs { host.FolderCalls, Owning } fails { core.Error } {
-    if p.queue is .Some(turn) && (o.stop.on || o.runner.turn != turn || o.line.settings.paused || o.waiting_for.is_some()) {
+    if p.queue is .Some(turn) && (o.stop.on || o.runner.turn != turn || o.runner.job.is_some() || o.line.settings.paused || o.waiting_for.is_some()) {
         fail core.Error.new(.Interrupted, "it is no longer this item's turn")
     }
     let id: core.TorrentId = match p.source {
@@ -853,9 +860,9 @@ fn Owner.play(mut o: Owner, p: PlayCommand) -> (core.Job, Metainfo) needs { host
     let absent = at.is_none()
     let (dir, home): (Option<str>, Home) = if absent { o.destination(id, p.to)? } else { (.None, .Folder) }
     let made: Option<Linked> = if absent { match p.title { .Some(t) => .Some(Linked { link: t.link.clone(), played: false }), .None => .None } } else { .None }
-    let get = GetCommand { source: p.source.clone(), dir: dir.clone(), files: patterns, setup_max_size: p.setup_max_size }
+    let get = GetCommand { source: p.source.clone(), dir: dir.clone(), files: patterns, setup_max_size: p.setup_max_size, queue: p.queue.is_some() }
     if p.queue.is_some() { o.begin_trial(id, m, p, wanted)? }
-    let id = match (try o.start_play(id, m, get, made, home, p.queue.is_some())) {
+    let id = match (try o.start_play(id, m, get, made, home)) {
         .Ok(id) => id,
         .Err(e) => {
             // Nothing is in the folder made for a play that did not start.
@@ -898,12 +905,12 @@ fn Owner.play(mut o: Owner, p: PlayCommand) -> (core.Job, Metainfo) needs { host
 fn see_files(name: str, message: str) -> core.Error { core.Error.new(.Usage, message).hinted("run torrential files $name first").then("torrential files $name") }
 
 /// Starts or joins the download of a play. A title play's new download starts only where nothing is in its way.
-fn Owner.start_play(mut o: Owner, id: core.TorrentId, m: Metainfo, get: GetCommand, made: Option<Linked>, home: Home, queue: bool) -> core.TorrentId needs { host.FolderCalls, Owning } fails { core.Error } {
+fn Owner.start_play(mut o: Owner, id: core.TorrentId, m: Metainfo, get: GetCommand, made: Option<Linked>, home: Home) -> core.TorrentId needs { host.FolderCalls, Owning } fails { core.Error } {
     if made.is_some() {
         let into = o.folder_or_default(get.dir)
         match o.reach.ask(into, .Free { paths: daemon.layout.footprint(m, into), id })? { .Free(.None) => {}, .Free(.Some(e)) => fail e, _ => fail other_answer() }
     }
-    o.get(get, made, home, queue)?.job.id
+    o.get(get, made, home)?.job.id
 }
 
 /// Marks a download as having played. Every test of it is over, and it stays as it is. The plays keep their holds until that

@@ -72,7 +72,8 @@ fn Owner.commit_queue(mut o: Owner, move next: Lineup) needs { Owning } fails { 
     let stop: Option<core.TorrentId> = .None
     if changed || paused && next.settings.paused {
         if o.runner.job is .Some(id) && o.at(id) is .Some(i) && o.jobs[i].record.intent is .Running && !o.streamed_now(id) {
-            if o.line.settings.head is .Some(h) && next.place(h) is .Some(p) && next.batches[p.0].items[p.1].finished.is_none() && next.batches[p.0].items[p.1].job() == .Some(id) {
+            if o.line.settings.head is .Some(h) && next.place(h) is .Some(p) && next.batches[p.0].items[p.1].finished.is_none()
+                && next.batches[p.0].items[p.1].job() == .Some(id) && !o.shared_pack(i) {
                 next.batches[p.0].items[p.1].held = true
                 next.batches[p.0].items[p.1].verified = o.runner.verified
                 stop = .Some(id)
@@ -95,6 +96,13 @@ fn Owner.commit_queue(mut o: Owner, move next: Lineup) needs { Owning } fails { 
     }
     if stop is .Some(id) { o.pause([id], .None) }
     o.queue_news()
+}
+
+/// Pausing this job must not stop a file a play or get outside the queue added to the same pack.
+fn Owner.shared_pack(o: Owner, i: u64) -> bool {
+    let wanted = o.jobs[i].wanted() ?? return false
+    for n in 0..wanted.len() { if wanted[n] && !o.line.needs_file(o.jobs[i].record.id, n.to_u32()) { return true } }
+    false
 }
 
 fn Owner.note_queue(mut o: Owner, move next: Lineup) needs { Owning } {
@@ -129,7 +137,9 @@ fn Owner.restore_queue(mut o: Owner) needs { Owning } {
     next.choose()
     o.note_queue(move next)
     let held: Vec<core.TorrentId> = []
-    for b in o.line.batches { for q in b.items { if q.held && q.job() is .Some(id) && o.has(id) { held.push(id) } } }
+    for b in o.line.batches { for q in b.items {
+        if q.held && q.job() is .Some(id) && o.has(id) && (!o.queue_job(id) || o.line.settings.head == .Some(q.video.clone())) { held.push(id) }
+    } }
     if !held.is_empty() { o.pause(held, .None) }
     for id in o.ids() { o.collect_kept(id) }
 }
@@ -156,8 +166,10 @@ fn Owner.edit_queue(mut o: Owner, edit: QueueEdit) -> QueueReply needs { Owning 
         let next = o.line.clone()
         next.edit(edit, wall_ms(), o.config.undo_ms, mut reply)?
         if edit is .Remove { .. } { o.pin_removals(mut next)? }
-        o.commit_queue(move next)?
-        o.wake_queue()
+        if next.settings != o.line.settings || next.batches != o.line.batches {
+            o.commit_queue(move next)?
+            o.wake_queue()
+        }
     }
     let dir = o.queue_dir()
     if o.line.settings.full.is_none() {

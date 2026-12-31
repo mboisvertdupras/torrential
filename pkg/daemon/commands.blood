@@ -49,6 +49,8 @@ pub struct GetCommand {
     pub max_size: Option<u64> = .None
     pub setup_max_size: Option<u64> = .None
     pub dry_run: bool = false
+    /// A queued play already checked the cap on the item, not on the whole selection.
+    pub queue: bool = false
 }
 
 @derive(Eq, Show)

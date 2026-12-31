@@ -205,7 +205,8 @@ fn Owner.reject(mut o: Owner, q: Queued, d: CopyOf, error: core.Error) needs { O
     let left = d.clone()
     left.files = d.added.clone()
     left.restore = true
-    o.capture(mut left)?
+    // Rejecting a source is not permission to move somebody else's files to the Trash.
+    if left.made { o.capture(mut left)? } else { left.pins = [] }
     next.settings.cleanup.push(left)
     o.commit_queue(move next)?
     if q.replaced && !q.trial { o.failed_item(error, true)? }
