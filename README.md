@@ -94,7 +94,9 @@ torrential web
 
 Search by name. Each film or show is one card, not a list of torrents. Press Play. torrential picks a torrent in the language the film or show was made in that suits the screen you watch on, and moves to the next one if it does not start. To change it while you watch, on this screen or on a TV, choose Switch source: the new one goes on from the same place. While you watch, the film gets the bandwidth before other downloads.
 
-What you play goes to a folder that only torrential uses, capped at 20 GiB. When it fills, torrential deletes the plays you watched longest ago, but never the film you watched last or a title you saved. When you remove a download you started yourself, its files go to the Trash, or the Recycle Bin on Windows.
+You can also queue a film, an episode, a season or a whole series to download without playing it. They download one at a time, in an order you can change. The queue survives a restart, waits by itself when the disk is nearly full, and passes over a title with no working source. They stay until you delete them.
+
+What you play goes to a folder that only torrential uses, capped at 20 GiB. When it fills, torrential deletes the plays you watched longest ago, but never the film you watched last or a title you saved. Deleting a finished download that the queue made removes its files for good, once the Undo of about ten seconds has passed. Other downloads you started yourself still go to the Trash, or the Recycle Bin on Windows. torrential uses the Trash too when it cannot tell that a file is still the one it downloaded.
 
 torrential converts MKV files and surround sound for the browser with [ffmpeg](https://ffmpeg.org), and fetches ffmpeg the first time a file needs it.
 
