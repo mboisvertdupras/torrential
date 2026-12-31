@@ -411,28 +411,39 @@ fn discard_one(trash: Trash, folder: host.Folder, file: str, path: str, pin: Pin
     defer host.Folder.close(move parent)
     let at: Option<host.Identity> = try parent.identity()
     if at != Option.Some(pin.folder) { fail Stays.For("the folder it is in was moved or replaced after you asked to delete it") }
-    let entry = match (try parent.entry(last)) {
-        .Ok(entry) => entry,
-        .Err(e) => { if e.kind == std.sys.IoKind.NotFound { return .None }; fail Stays.For("it cannot be read: ${daemon.files.why(e)}") },
+    let entry: Option<host.Entry> = match (try parent.entry(last)) {
+        .Ok(entry) => .Some(entry),
+        .Err(e) => if e.kind == std.sys.IoKind.NotFound { .None } else { fail Stays.For("it cannot be read: ${daemon.files.why(e)}") },
     }
-    if entry.identity != pin.file { fail Stays.For(REPLACED) }
-    if known.files.contains(entry.identity) { fail Stays.For("another download uses it") }
-    Disk.trashing(path)
+    if known.files.contains(pin.file) { fail Stays.For("another download uses it") }
     if pin.permanent {
-        // As with a Trash move, check what moved before doing anything irreversible. A replacement goes back.
+        // A crash can leave the file under the second name. Never put a stranger found there back at the first.
         let aside = ".torrential-${pin.file.inode}.deleting"
-        if entry.len != pin.size { fail Stays.For(REPLACED) }
-        if (try Disk.move_new(parent, last, parent, aside)) is .Err(e) {
-            if host.is_locked(e) { fail Stays.Busy(BUSY) }
-            fail Stays.For("it cannot be moved aside safely: ${daemon.files.why(e)}")
+        let here = entry is .Some(e) && e.identity == pin.file
+        if here {
+            if entry is .Some(e) && e.len != pin.size { fail Stays.For(REPLACED) }
+            Disk.trashing(path)
+            if (try Disk.move_new(parent, last, parent, aside)) is .Err(e) {
+                if host.is_locked(e) { fail Stays.Busy(BUSY) }
+                if e.kind == std.sys.IoKind.Invalid { return .Some(trash.put(parent, last, path, pin.file)?) }
+                fail Stays.For("it cannot be moved aside safely: ${daemon.files.why(e)}")
+            }
         }
         let moved: Option<host.Entry> = try parent.entry(aside)
         if moved is .Some(e) && e.len == pin.size && e.identity == pin.file && e.kind == host.Kind.File {
             if (try parent.remove_file(aside)) is .Ok(_) { return .None }
+            if !here { fail Stays.Busy(BUSY) }
+        }
+        if !here {
+            if moved.is_none() && entry.is_none() { return .None }
+            fail Stays.For(REPLACED)
         }
         if (try Disk.move_new(parent, aside, parent, last)) is .Err(_) { fail Stays.For("it changed or could not be deleted and stays at $aside") }
         fail Stays.For("it changed or could not be deleted")
     }
+    let original = entry ?? return .None
+    if original.identity != pin.file { fail Stays.For(REPLACED) }
+    Disk.trashing(path)
     .Some(trash.put(parent, last, path, pin.file)?)
 }
 

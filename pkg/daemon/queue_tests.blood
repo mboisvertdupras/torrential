@@ -188,6 +188,11 @@ test "queue: playing a lost get starts it again and repair never serves damaged 
                 swarm.set_rate(20 * GI)
                 let _ = ctx.ready(1)?
                 swarm.set_rate(0)
+                ctx.hub.with { h => went(try { let _ = r.get(h, by_id(film), [])? }) }
+                expect(!ctx.stream_file(id, 0)?.complete && ctx.queue(.Show)?.queue.ready.is_empty())
+                swarm.set_rate(20 * GI)
+                let _ = ctx.ready(1)?
+                swarm.set_rate(0)
                 swarm.damage(id, 10)
                 ctx.hub.with { h => went(try { let _ = h.verify(id.hex(), true)? }) }
                 let _ = ctx.all_are(["downloading"])
