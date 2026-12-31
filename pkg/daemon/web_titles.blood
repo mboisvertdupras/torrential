@@ -34,7 +34,9 @@ fn art(mut c: daemon.http.Connection, ctx: daemon.Ctx, request: daemon.http.Requ
     match c.during<Result<search.Picture, core.Error>>(ctx, { => try daemon.titles.Catalog.art(id, kind) })? {
         .Ok(picture) => c.send(ctx, "200 OK", picture.format.mime(), ART_CACHE, picture.bytes, request)?,
         // A missing picture, a failed fetch, and lookups turned off all leave the page to draw a plain card.
-        .Err(error) => c.json(ctx, "404 Not Found", failed(error), request)?,
+        .Err(error) => if request.param("optional").is_some() {
+            c.empty(ctx, "204 No Content", "Cache-Control: no-store\r\n", request.keep_alive)?
+        } else { c.json(ctx, "404 Not Found", failed(error), request)? },
     }
 }
 

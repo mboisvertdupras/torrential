@@ -254,9 +254,8 @@ pub fn Catalog.art(c: Catalog, id: core.TitleId, kind: core.ArtKind) -> Picture 
     let lack: Lack = match c.address(id, kind)? {
         .None => .Unnamed,
         .Some(url) => if !c.picture_from.allows(url) { .Elsewhere } else {
-            let got: Result<Vec<u8>, FetchError> = try {
-                fetch(Ask { url: url.clone(), agent: .Browser, reach: .Pictures(c.picture_from.clone()), cap: LARGEST_PICTURE, until: std.sys.Clock.now() + LOOKUP_WITHIN })?
-            }
+            let ask = Ask { url: url.clone(), agent: .Browser, reach: .Pictures(c.picture_from.clone()), cap: LARGEST_PICTURE, until: std.sys.Clock.now() + LOOKUP_WITHIN }
+            let got: Result<Vec<u8>, FetchError> = try picture_bytes(ask, kind)
             match got {
                 .Ok(bytes) => {
                     if ImageFormat.of(bytes) is .Some(format) {
@@ -277,6 +276,19 @@ pub fn Catalog.art(c: Catalog, id: core.TitleId, kind: core.ArtKind) -> Picture 
     let error = lack.error(id, kind)
     let _ = c.store.put(missed, std.bytes.of_str(error.message))
     fail error
+}
+
+/// The large backdrop is meant for the full screen. A medium one can have the title printed across it.
+/// Try the larger size on the same host, leaving the catalog's own picture as the fallback.
+fn picture_bytes(ask: Ask, kind: core.ArtKind) -> Vec<u8> needs { Web, std.sys.Clock, std.tasks.Tasks } fails { FetchError } {
+    if kind == .Background && ask.url.host == "images.metahub.space" {
+        if core.text.after(ask.url.path, "/background/medium/") is .Some(rest) {
+            let large = ask.clone()
+            large.url = with_path(ask.url, "/background/large/$rest")
+            if (try fetch_once(large)) is .Ok(reply) && ImageFormat.of(reply.body).is_some() { return reply.body.clone() }
+        }
+    }
+    fetch(ask)?
 }
 
 /// IMDb's films and series for `words`, in its order.
