@@ -2,6 +2,7 @@
    assets/app.css, over a copy of this folder inside one with the npm packages tailwindcss and @tailwindcss/cli:
    tailwindcss -i web/app.css -o app.css --minify */
 @import "tailwindcss" source(none);
+@import "./player.css";
 @source "./**/*.blood";
 
 /* Styles for a TV driven by a remote, which `start` marks on the root element. */

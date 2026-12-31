@@ -92,6 +92,7 @@ pub enum PlayerMsg {
     Keep(web.api.PlayTitle),
     Prime { turn: u32, step: Primed },
     Back,
+    Watched,
     Retry,
     /// Looks for another source again.
     Look,
@@ -364,7 +365,7 @@ fn App.errand_ready(mut a: App, errand: Errand, media: web.api.MediaInfo) needs 
             a.player_swap(Current { started, media: media.clone(), start, resumed, poster: "", held: false })
         }
         .Recover => {
-            a.player_swap(Current { started, media: media.clone(), start: a.place(), resumed: false, poster: a.still(), held: false })
+            a.player_swap(Current { started, media: media.clone(), start: a.place(), resumed: false, poster: "", held: false })
             a.player.moved_until = .Some(web.Browser.steady() + MOVED_MS)
             a.player_tell(.Playing)
         }
@@ -654,7 +655,7 @@ fn App.player_save(mut a: App, time: f64, length: Option<f64>, starts: bool) nee
     }
     let release: Option<str> = match current.started.release { .Some(r) => .Some(r.id.text()), .None => .None }
     let entry = web.api.Position { video: current.started.video, position: time, duration: known, release, tab: a.player.tab.clone(), starts }
-    let _ = a.net.send(mut a.slots, web.net.Ask { path: "/api/watched", body: entry.wire(), keepalive: true }, .Idle)
+    let _ = a.net.send(mut a.slots, web.net.Ask { path: "/api/watched", body: entry.wire(), keepalive: true }, .Player(.Watched))
 }
 
 fn App.player_forget(mut a: App) needs { Page } {
@@ -765,7 +766,10 @@ fn episode_of(path: str, release: str) -> str {
 /// A name for what plays, over the picture, and what is under it.
 fn App.heading(a: App) -> (str, str) {
     if !(a.route is .Watch { .. }) { return (a.player_name(), a.player_detail()) }
-    let play = match a.playing() { .Some(p) => p, .None => return ("", "") }
+    let play = match a.playing() {
+        .Some(p) => p,
+        .None => return match a.playing_job() { .Some(j) => release_heading(j.name ?? "", ""), .None => ("", "") },
+    }
     release_heading(play.name, if a.stage.videos.len() > 1 { play.video.path.clone() } else { "" })
 }
 
@@ -878,6 +882,15 @@ pub fn App.player_heard(mut a: App, move m: PlayerMsg, ev: web.js.Val, reply: we
         }
         .Prime { turn, step } => if turn == a.player.coming[2].turn { a.prime_heard(step, ev) },
         .Back => a.player_back(),
+        // Back can ask for the page before the engine has heard the last save.
+        .Watched => {
+            a.quiet = true
+            if a.route is .Title { id, .. } { a.title_ask(id) }
+            if a.route is .Home { .. } {
+                a.shelf_ask()
+                if !a.home.selected.is_empty() { a.select_title(a.home.selected.clone()) }
+            }
+        }
         .Retry => a.player_open(a.player.chosen.clone()),
         .Look => a.player_tell(.Retry { now: web.Browser.steady() }),
         .Cancel => a.player_turn(.Cancel),

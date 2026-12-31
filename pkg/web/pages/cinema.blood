@@ -2,13 +2,7 @@
 namespace web
 
 fn App.backdrop(mut a: App) needs { Page } {
-    if a.route.is_player() {
-        if !a.background.is_empty() {
-            a.background = ""
-            let _ = web.js.GLOBAL.get("artwork").call("show", [web.js.text("")])
-        }
-        return
-    }
+    if a.route.is_player() { return }
     let stage = web.js.GLOBAL.get("artwork")
     let lens = if a.home.open { 1.0 } else if a.route is .Home { .. } | .Title { .. } { 0.0 } else { 0.6 }
     let id = a.title_id()
@@ -23,7 +17,7 @@ fn App.backdrop(mut a: App) needs { Page } {
         a.background = src
         let _ = stage.call("show", [web.js.text(if a.background.is_empty() { "" } else { "${a.background}&optional=1" })])
     }
-    if a.lens != lens || a.moving {
+    if a.lens != lens || a.moving && a.fading.is_none() {
         a.lens = lens
         let _ = stage.call("blur", [web.js.num(lens), web.js.bool(a.moving)])
     }

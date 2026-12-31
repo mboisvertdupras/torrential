@@ -251,7 +251,7 @@ async function createStage(el, want) {
   }
   const frame = now => {
     const dt = Math.min(50, now - last || 16); last = now; raf = 0
-    if (el.style.visibility === 'hidden') return
+    if (el.style.visibility === 'hidden' || el.inert) return
     const near = (from, to, k) => Math.abs(to - from) < .0006 ? to : from + (to - from) * (1 - Math.exp(-dt / k))
     t = t < 1 ? clamp((now - started) / (reduce.matches ? 200 : DISSOLVE)) : 1
     blur = near(blur, blurTo, tau); px = near(px, pxTo, 260); py = near(py, pyTo, 260)
@@ -276,7 +276,8 @@ async function createStage(el, want) {
       const bmp = await createImageBitmap(blob, { resizeWidth: Math.min(1920, Math.max(1280, canvas.width)), resizeQuality: 'high' })
       if (mine !== turn) return bmp.close()
       // Whatever is on screen now, even half dissolved, is what the next picture dissolves from.
-      gpu.snapshot(); gpu.picture(bmp); aspect = bmp.width / bmp.height; bmp.close()
+      if (!el.inert) gpu.snapshot()
+      gpu.picture(bmp); aspect = bmp.width / bmp.height; bmp.close()
       t = reduce.matches ? 1 : 0; started = performance.now(); wake()
     },
     blur(v, slow = false, from) { if (from > blur) blur = from; blurTo = clamp(v); tau = slow ? 190 : 110; wake() },
@@ -298,7 +299,7 @@ export function artwork(el) {
   }
   addEventListener('scroll', scroll, { passive: true })
   addEventListener('pointermove', e => {
-    if (url && e.pointerType === 'mouse') stage?.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1)
+    if (url && !el.inert && e.pointerType === 'mouse') stage?.point(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1)
   }, { passive: true })
   async function start(backend) {
     starting = true
@@ -318,11 +319,68 @@ export function artwork(el) {
     el.style.visibility = ''
     stage.show(url).catch(() => { if (url === next) el.style.visibility = 'hidden' })
   }
+  const html = document.documentElement, page = document.getElementById('root')
+  let covered
   return {
     show,
+    enter() {
+      const player = document.getElementById('player')
+      if (player.hasAttribute('data-on')) return
+      if (!player.hasAttribute('data-from')) {
+        const card = document.activeElement.closest('.card, .now-card')?.querySelector('.pic')
+        const logo = page.querySelector('.hero-copy h1 > :first-child')
+        const bar = innerWidth - html.clientWidth
+        place(player, card, logo)
+        html.style.setProperty('--bar', `${bar}px`)
+      }
+      el.inert = page.inert = true
+      html.setAttribute('data-playing', '')
+      player.inert = false
+      player.offsetWidth
+      player.setAttribute('data-on', '')
+      player.focus({ preventScroll: true })
+      covered = setTimeout(() => html.setAttribute('data-playing', 'covered'), 500)
+    },
+    leave() {
+      const player = document.getElementById('player'), video = player.querySelector('video')
+      // The stream goes away immediately. A canvas holds its last frame just for the return trip.
+      if (video?.readyState >= 2 && !player.hasAttribute('data-cover')) {
+        const still = player.querySelector('.p-still')
+        still.width = video.videoWidth; still.height = video.videoHeight
+        still.getContext('2d')?.drawImage(video, 0, 0)
+        still.hidden = false
+      }
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+      clearTimeout(covered)
+      html.removeAttribute('data-playing')
+      page.inert = el.inert = false
+      player.inert = true
+      player.removeAttribute('data-on')
+      stage?.blur(lens)
+    },
     blur(value, moving) {
       lens = value
       stage?.blur(value, true, moving && !reduce.matches ? Math.max(.55, scrolled()) : 0)
     },
+  }
+}
+
+// Both directions use the same origin. A card grows from its centre; on the hero the logo stays put.
+function place(player, card, logo) {
+  const r = card?.getBoundingClientRect(), w = innerWidth, h = innerHeight
+  const seen = r && r.width && r.bottom > 40 && r.top < h - 40 && r.right > 40 && r.left < w - 40
+  const l = logo?.getBoundingClientRect()
+  player.dataset.from = seen ? 'card' : 'page'
+  if (seen) {
+    const to = (width, y) => `translate(${r.left + r.width / 2 - w / 2}px, ${r.top + r.height / 2 - y}px) scale(${r.width / width})`
+    const wide = Math.max(w, h * 16 / 9) * 1.015, tall = wide * 9 / 16
+    player.style.setProperty('--art-from', to(wide, (h - tall) * .28 - .0033 * h + tall / 2))
+    player.style.setProperty('--film-from', to(Math.min(w, h * 16 / 9), h / 2))
+    const img = card.querySelector('img')
+    if (img) player.querySelector('.p-art .from').src = img.src
+  } else if (l && h - l.bottom > 260 && l.top > 60) {
+    player.style.setProperty('--base', `${h - l.bottom}px`)
+    player.style.setProperty('--name', `${l.width}px`)
+    player.style.setProperty('--tall', `${l.height}px`)
   }
 }

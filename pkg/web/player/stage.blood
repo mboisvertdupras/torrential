@@ -911,6 +911,7 @@ pub fn App.stage_heard(mut a: App, move m: StageMsg, ev: web.js.Val, reply: web.
             match part {
                 .Video => {
                     a.player.video = a.player.parts[i]
+                    a.player.parts[Part.Frame.at()] = ev.get("parentElement").keep()
                     let _ = a.stage_seen("")
                 }
                 .Bar | .Played | .Thumb | .Buffered => {
