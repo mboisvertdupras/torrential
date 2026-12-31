@@ -225,10 +225,19 @@ fn busy_slots(r: Rig, ctx: Ctx, swarm: daemon.fake.Swarm) needs { Served } fails
         let other = made(n.to_u8(), "busy$n", [("busy$n", 20 * GI)])
         ctx.hub.with { h => went(try { let _ = r.get(h, by_file(other), [])? }) }
     }
-    let _ = ctx.all_are(["downloading", "downloading", "downloading"])
+    let busy = ctx.all_are(["downloading", "downloading", "downloading"])
+    let (_, lease) = ctx.stream(busy[0].id, 0)?
+    defer ctx.hub.with { h => h.end_lease(lease) }
+    ctx.hub.with { h => h.leases.waiting(lease, 0) }
+    swarm.set_rate(0)
     let _ = ctx.edit("add", NIGHT)?
     let _ = ctx.all_are(["downloading", "downloading", "downloading", "downloading"])
     let first = quick_and_dead()[0].info_hash.id()
+    // Longer than the no-data limit: the player, not a dead source, is holding the film up.
+    nap(2500)
+    assert ctx.queue(.Show)?.queue.titles[0].items[0].job == .Some(first)
+    ctx.hub.with { h => h.leases.led(lease, FOR_GOOD) }
+    swarm.set_rate(40 * MI)
     let q = ctx.until_queue({ q => q.titles[0].items[0].verified > 0 })?
     expect(q.titles[0].items[0].job == .Some(first))
     swarm.disconnect(first)
@@ -341,6 +350,8 @@ fn raw_list(root: str, swarm: daemon.fake.Swarm, s: std.sync.Shared<daemon.fake.
         expect(active.is_none())
         rev.with { mut n => n = revision }
     }) })?
+    // A damaged row must not prevent the good one, or the engine, from coming back.
+    expect(run("$root/state.db", "INSERT INTO queue_titles (title, place, items) VALUES ('tt0063350', 1, '{') RETURNING 1")? == 1)
     serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
         let _ = ctx.edit("pause", "{\"paused\":false}")?
         let id = ctx.all_are(["downloading"])[0].id
@@ -399,6 +410,43 @@ test "queue: a blocked subtitle does not hold up a whole video" {
                 let _ = ctx.edit("add", ONE)?
                 let q = ctx.ready(1)?
                 expect(ctx.stream_file(q.ready[0].items[0].job, 0)?.complete)
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: two items in a row get no data, so both wait for the network and try again" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.edit("add", TWO)?
+                let q = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } })?
+                expect(q.titles[0].items.len() == 2 && q.titles[0].items.all({ i => i.error.is_none() }))
+                swarm.publish(small_pack())
+                let _ = ctx.ready(2)?
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: removing a partial episode leaves files selected by get downloading in the same pack" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { undo_ms: 200 }, swarm, Exposure {}, { r, ctx => went(try {
+                let t = small_pack()
+                swarm.publish(t)
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.all_are(["downloading"])
+                written(downloaded(r, "S01E01.mp4"), 1024)
+                written(downloaded(r, "S01E02.mp4"), 1024)
+                ctx.hub.with { h => went(try { let _ = r.get(h, by_id(t), ["S01E02.mp4"])? }) }
+                let _ = ctx.edit("remove", SHOW)?
+                expect(ctx.jobs([])?[0].status is .Downloading)
+                let _ = ctx.hub.with { h => h.until("the partial file is gone", { jobs =>
+                    !exists(downloaded(r, "S01E01.mp4")) && jobs[0].selection == .Patterns(["S01E02.mp4"]) && jobs[0].status is .Downloading
+                }) }
+                expect(exists(downloaded(r, "S01E02.mp4")) && !exists("$root/trash/files"))
             }) })? })?
         } })?
     }
