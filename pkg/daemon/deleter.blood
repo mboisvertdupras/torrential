@@ -32,7 +32,7 @@ pub struct Report {
 
 /// A file as it was when the person asked to delete it: the folder it is in, and the file.
 @derive(Copy, Eq, Show)
-pub struct Pin { folder: host.Identity, file: host.Identity, size: u64, permanent: bool = false }
+pub struct Pin { folder: host.Identity, file: host.Identity, size: u64, permanent: bool = false, modified: Option<i64> = .None }
 
 const NOT_OURS: str = "it does not match what torrential saved"
 
@@ -401,6 +401,12 @@ fn discard(trash: Trash, dir: str, files: Vec<Pinned>, in_use: Result<InUse, str
     if busy.is_empty() { .Done(report) } else { .Again { report, files: busy } }
 }
 
+/// A path can change under the open folder. Take its time only if it still names the pinned file.
+fn modified_at(path: str, file: host.Identity) -> Option<i64> needs { std.sys.Fs } {
+    let .Ok(s) = try std.sys.Fs.lstat(path) else { return .None }
+    if s.kind == std.sys.FileKind.File && s.dev == file.device && s.inode == file.inode { .Some(s.modified.ns) } else { .None }
+}
+
 /// Moves one file to the Trash. None when it is gone already.
 fn discard_one(trash: Trash, folder: host.Folder, file: str, path: str, pin: Pin, known: InUse) -> Option<Trashed> needs { host.Bins, host.FolderCalls, Disk, std.os.Libc, std.sys.Clock, std.sys.Fs, host.Calls } fails { Stays } {
     let last = daemon.files.name(file) ?? ""
@@ -421,6 +427,7 @@ fn discard_one(trash: Trash, folder: host.Folder, file: str, path: str, pin: Pin
         let aside = ".torrential-${pin.file.inode}.deleting"
         let here = entry is .Some(e) && e.identity == pin.file
         if here {
+            if pin.modified.is_some() && modified_at(path, pin.file) != pin.modified { return .Some(trash.put(parent, last, path, pin.file)?) }
             if entry is .Some(e) && e.len != pin.size { fail Stays.For(REPLACED) }
             Disk.trashing(path)
             if (try Disk.move_new(parent, last, parent, aside)) is .Err(e) {
@@ -430,7 +437,8 @@ fn discard_one(trash: Trash, folder: host.Folder, file: str, path: str, pin: Pin
             }
         }
         let moved: Option<host.Entry> = try parent.entry(aside)
-        if moved is .Some(e) && e.len == pin.size && e.identity == pin.file && e.kind == host.Kind.File {
+        if moved is .Some(e) && e.len == pin.size && e.identity == pin.file && e.kind == host.Kind.File
+            && (pin.modified.is_none() || modified_at(daemon.files.join(daemon.files.parent(path) ?? "", aside), pin.file) == pin.modified) {
             if (try parent.remove_file(aside)) is .Ok(_) { return .None }
             if !here { fail Stays.Busy(BUSY) }
         }
@@ -448,7 +456,7 @@ fn discard_one(trash: Trash, folder: host.Folder, file: str, path: str, pin: Pin
 }
 
 /// Each of `files` in `dir` as it is now, or why it stays. Files not there are left out.
-fn pinned(dir: str, files: Vec<str>) -> Vec<Pinned> needs { host.FolderCalls, Disk, std.os.Libc } {
+fn pinned(dir: str, files: Vec<str>) -> Vec<Pinned> needs { host.FolderCalls, Disk, std.os.Libc, std.sys.Fs } {
     let folder = match (try Disk.open_folder(dir)) {
         .Ok(f) => move f,
         .Err(e) => {
@@ -460,7 +468,7 @@ fn pinned(dir: str, files: Vec<str>) -> Vec<Pinned> needs { host.FolderCalls, Di
     let out: Vec<Pinned> = []
     for file in files {
         match (try pin_of(folder, file)) {
-            .Ok(.Some(pin)) => out.push(Pinned { path: file.clone(), pin: .Ok(pin) }),
+            .Ok(.Some(pin)) => out.push(Pinned { path: file.clone(), pin: .Ok(Pin { modified: modified_at(daemon.files.join(dir, file), pin.file), ..pin }) }),
             .Ok(.None) => {},
             .Err(e) => out.push(Pinned { path: file.clone(), pin: .Err(e.why.clone()) }),
         }

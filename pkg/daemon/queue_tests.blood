@@ -157,6 +157,31 @@ test "queue: a new job never owns an occupied destination even if the pack root 
     }
 }
 
+test "queue: a finished file overwritten in place at the same size goes to the Trash" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                swarm.publish(small_pack())
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.all_are(["downloading"])
+                write_one(r)
+                swarm.set_rate(1024)
+                let _ = ctx.until_queue({ q => q.titles[0].items[0].verified > 0 })?
+                swarm.set_rate(GI)
+                let _ = ctx.ready(1)?
+                let file = downloaded(r, "S01E01.mp4")
+                let before = try host.identity(file)
+                did(try write_flushed(file, "mine".repeat(1024)))
+                expect((try host.identity(file)) == before)
+                let _ = ctx.edit("delete", SHOW)?
+                let _ = ctx.all_are([])
+                expect(read("$root/trash/files/S01E01.mp4") == "mine".repeat(1024))
+                expect(!exists("$root/trash/files/S01E01.srt"))
+            }) })? })?
+        } })?
+    }
+}
+
 test "queue: a file substituted for a partial download before Remove is not ours to delete" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {

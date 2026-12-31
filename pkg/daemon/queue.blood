@@ -58,6 +58,8 @@ struct FilePin {
     index: u32, device: u64, inode: u64, parent_device: u64, parent_inode: u64, size: u64
     /// A file first seen at removal or completion can go to the Trash, never for good.
     early: Option<bool> = .None
+    /// An overwrite in place is indistinguishable from the engine's writes until the download finishes.
+    modified: Option<i64> = .None
 }
 
 @derive(Eq, core.Wire)
