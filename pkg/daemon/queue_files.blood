@@ -56,33 +56,44 @@ fn Owner.expire_queue(mut o: Owner) needs { Owning } {
 }
 
 fn Owner.clean_queue(mut o: Owner) needs { Owning } fails { core.Error } {
-    if o.line.settings.cleanup.is_empty() {
-        let now = wall_ms()
+    let now = wall_ms()
+    if o.line.batches.any({ b => b.items.any({ q => q.removed is .Some(u) && now >= u.until }) }) {
         let next = o.line.clone()
-        let cleanup: Vec<CopyOf> = []
         for b in o.line.batches {
             for q in b.items {
                 if q.removed is .Some(u) && now >= u.until && q.download is .Some(d) {
-                    cleanup.push(if q.finished.is_some() { d.clone() } else { d.unfinished() })
+                    next.settings.cleanup.push(if q.finished.is_some() { d.clone() } else { d.unfinished() })
                 }
             }
         }
         for b in mut next.batches {
             b.items.retain({ q => !(q.removed is .Some(u) && now >= u.until) })
         }
-        next.settings.cleanup = cleanup
         o.commit_queue(move next)?
     }
-    let d = o.line.settings.cleanup.get_cloned(0) ?? return
-    if o.has(d.id) && !o.discard_copy(d)? { o.runner.due = .Some(wall_ms() + 500); return }
-    // Removing the job also forgets its pending cleanup.
-    if o.line.settings.cleanup.get_cloned(0) == .Some(d) {
-        let next = o.line.clone()
-        let _ = next.settings.cleanup.try_remove(0)
-        o.commit_queue(move next)?
+    // Keep the order within a pack, but a stream or a locked file need not hold up another download.
+    let waiting = no_ids()
+    for i in 0..o.line.settings.cleanup.len() {
+        let d = o.line.settings.cleanup[i].clone()
+        if !waiting.insert(d.id) { continue }
+        if o.has(d.id) {
+            match (try o.discard_copy(d)) {
+                .Ok(true) => {},
+                .Ok(false) => continue,
+                .Err(e) => { daemon.log.lost("remove ${short(d.id)}", e.line()); continue },
+            }
+        }
+        // Removing the job also forgets its pending cleanup.
+        if o.line.settings.cleanup.get_cloned(i) == .Some(d) {
+            let next = o.line.clone()
+            let _ = next.settings.cleanup.try_remove(i)
+            o.commit_queue(move next)?
+        }
+        o.schedule()
+        o.wake_queue()
+        return
     }
-    o.schedule()
-    o.wake_queue()
+    if !waiting.is_empty() { o.runner.due = .Some(wall_ms() + 500) }
 }
 
 fn Lineup.needs_file(l: Lineup, id: core.TorrentId, n: u32, unfinished: bool) -> bool {

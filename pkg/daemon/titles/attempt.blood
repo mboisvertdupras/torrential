@@ -76,7 +76,7 @@ pub fn play(ctx: daemon.Ctx, ask: PlayTitle, report: |core.AttemptEvent| -> ()) 
     let outcome: Outcome = match played { .Ok(p) => .Played(p), .Err(error) => .Failed { error, tried: w.tried.clone() } }
     report(outcome.step())
     if outcome is .Played(p) {
-        if ask.replace is .Some(old) { if old != p.job { let _: Option<Vec<core.Change>> = try ctx.pause([old.hex()]) } }
+        if ask.replace is .Some(old) && old != p.job { let _: Option<()> = try ctx.replaced(old) }
         if ask.leaving is .Some(old) { if old != p.job { ctx.let_go(old) } }
     }
     outcome

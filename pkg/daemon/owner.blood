@@ -349,8 +349,10 @@ fn Owner.obey(mut o: Owner, move command: Command) needs { host.FolderCalls, Own
         .Cached { id, reply } => { let _ = reply.send(try o.cached(id)) },
         .Status { refs, reply } => { let _ = reply.send(try o.status(refs)) },
         .WaitingFor { reply } => { let _ = reply.send(.Ok(o.waiting_for.clone())) },
-        .Pause { refs, reply } => match (try o.resolve_jobs(refs, "pause")) {
+        .Pause { refs, replacing, reply } => match (try o.resolve_jobs(refs, "pause")) {
             .Ok(ids) => {
+                // A player's old source can still be the one the queue is keeping.
+                if replacing { ids.retain({ id => !o.queue_job(id) }) }
                 if !refs.is_empty() { o.adopt(ids) }
                 o.pause(ids, .Some(move reply))
                 o.raw_pause(ids, true)

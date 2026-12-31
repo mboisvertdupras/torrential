@@ -142,7 +142,7 @@ fn Rig.play(r: Rig, h: Hub, source: Source, files: Vec<u32>) -> core.Job fails {
 
 fn results(changes: Vec<core.Change>) -> Vec<(str, str)> { [(c.id[0..6].clone(), c.result.word()) for c in changes] }
 
-fn Hub.pause(h: Hub, refs: Vec<str>) -> Vec<(str, str)> fails { core.Error } { results(h.ask<Vec<core.Change>>({ move reply => .Pause { refs: refs.clone(), reply: move reply } })?) }
+fn Hub.pause(h: Hub, refs: Vec<str>) -> Vec<(str, str)> fails { core.Error } { results(h.ask<Vec<core.Change>>({ move reply => .Pause { refs: refs.clone(), replacing: false, reply: move reply } })?) }
 
 fn Hub.resume(h: Hub, refs: Vec<str>, all: bool) -> Vec<(str, str)> fails { core.Error } { results(h.ask<Vec<core.Change>>({ move reply => .Resume { refs: refs.clone(), all, reply: move reply } })?) }
 

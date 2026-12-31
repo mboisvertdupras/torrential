@@ -66,7 +66,11 @@ pub fn Ctx.job(c: Ctx, id: core.TorrentId) -> core.Job fails { core.Error } {
     jobs[jobs.len() - 1].clone()
 }
 
-pub fn Ctx.pause(c: Ctx, refs: Vec<str>) -> Vec<core.Change> fails { core.Error } { c.ask<Vec<core.Change>>({ move reply => .Pause { refs: refs.clone(), reply: move reply } })? }
+pub fn Ctx.pause(c: Ctx, refs: Vec<str>) -> Vec<core.Change> fails { core.Error } { c.ask<Vec<core.Change>>({ move reply => .Pause { refs: refs.clone(), replacing: false, reply: move reply } })? }
+
+pub fn Ctx.replaced(c: Ctx, old: core.TorrentId) fails { core.Error } {
+    let _ = c.ask<Vec<core.Change>>({ move reply => .Pause { refs: [old.hex()], replacing: true, reply: move reply } })?
+}
 
 /// Resumes the downloads `refs` names, or every paused one when `all` is set.
 pub fn Ctx.resume(c: Ctx, refs: Vec<str>, all: bool) -> Vec<core.Change> fails { core.Error } {

@@ -342,6 +342,62 @@ test "queue: an interface drop suspends a trial, a failed second episode leaves 
 
 fn film_search() -> daemon.fake.Search { at_once([listing_of(t, "knaben", .Some(30)) for t in quick_and_dead()], ["knaben"]) }
 
+test "queue: after an update gives up the runner still starts a film" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(10 * GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+                swarm.publish(quick_and_dead()[0])
+                expect(ctx.hub.with { h => h.playing.try_shut() })
+                let _ = ctx.edit("add", NIGHT)?
+                nap(1500)
+                expect(ctx.queue(.Show)?.queue.status is .Finding { .. } && s.with({ x => x.searches() }) == 0)
+                ctx.hub.with { h => h.playing.reopen() }
+                let _ = ctx.ready(1)?
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: a deletion waiting for a stream lets another film download and be deleted" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        let releases = [listing_of(t, "knaben", .Some(30)) for t in [quick_and_dead()[0].clone(), small_pack()]]
+        searching(at_once(releases, ["knaben"]), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(10 * GI, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { _, ctx => went(try {
+                swarm.publish(small_pack())
+                swarm.publish(quick_and_dead()[0])
+                let _ = ctx.edit("add", ONE)?
+                let id = ctx.ready(1)?.ready[0].items[0].job
+                let (_, lease) = ctx.stream(id, 0)?
+                let _ = ctx.edit("delete", SHOW)?
+                settled()
+                let _ = ctx.edit("add", NIGHT)?
+                expect(ctx.ready(1)?.ready[0].title.id.text() == "tt0063350")
+                let _ = ctx.edit("delete", NIGHT)?
+                let _ = ctx.hub.with { h => h.until("only the stream remains", { jobs => jobs.len() == 1 && jobs[0].id == id }) }
+                ctx.hub.with { h => h.end_lease(lease) }
+                let _ = ctx.all_are([])
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: a player's switch to another release does not pause the queue" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(40 * MI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+                let films = quick_and_dead()
+                for t in films { swarm.publish(t) }
+                let _ = ctx.edit("add", NIGHT)?
+                expect(ctx.all_are(["downloading"])[0].id == films[0].info_hash.id())
+                expect(end_of(ctx.titled("tt0063350", .Some(films[1].clone()), .Some(films[0].clone()))?).starts_with("playing"))
+                expect(!ctx.queue(.Show)?.queue.paused)
+                swarm.set_rate(20 * GI)
+                expect(ctx.ready(1)?.ready[0].items[0].job == films[0].info_hash.id())
+            }) })? })?
+        } })?
+    }
+}
+
 fn busy_slots(r: Rig, ctx: Ctx, swarm: daemon.fake.Swarm) needs { Served } fails { core.Error } {
     for t in quick_and_dead() { swarm.publish(t) }
     for n in 1..4u64 {
@@ -365,7 +421,7 @@ fn busy_slots(r: Rig, ctx: Ctx, swarm: daemon.fake.Swarm) needs { Served } fails
     expect(q.titles[0].items[0].job == .Some(first))
     swarm.disconnect(first)
     let _ = ctx.until_queue({ q => !q.titles.is_empty() && q.titles[0].items[0].job == .Some(quick_and_dead()[1].info_hash.id()) })?
-    expect(!ctx.jobs([])?.any({ j => j.id == first }))
+    let _ = ctx.hub.with { h => h.until("the abandoned source is gone", { jobs => !jobs.any({ j => j.id == first }) }) }
     swarm.set_rate(10 * GI)
     expect(ctx.ready(1)?.ready[0].items[0].size == 3 * GI)
 }

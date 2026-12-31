@@ -20,18 +20,14 @@ fn run_queue(ctx: Ctx) needs { daemon.titles.Finding } {
         let next = match (try ctx.ask<NextItem>({ move reply => .Advance { sample: sample.clone(), reply: move reply } })) {
             .Ok(n) => n,
             .Err(e) => {
-                if e.code == core.ErrorCode.DaemonUnavailable { return }
-                daemon.log.say("the queue waits: ${e.line()}")
+                if e.code != core.ErrorCode.DaemonUnavailable { daemon.log.say("the queue waits: ${e.line()}") }
                 NextItem.Sleep(.Some(5 * SECOND))
             },
         }
         sample = .Wake
         match next {
             .Sleep(within) => { let _ = ctx.hub.with { h => h.queue.wait(seen, within) } },
-            .Find(ask) => {
-                sample = find_queued(ctx, ask, seen)
-                if sample is .Failed { error, .. } && error.code == core.ErrorCode.DaemonUnavailable { return }
-            },
+            .Find(ask) => sample = find_queued(ctx, ask, seen),
             .Watch { turn, job } => {
                 let _ = ctx.hub.with { h => h.queue.wait(seen, .Some(SECOND)) }
                 if std.tasks.scope_cancelled() { return }
@@ -78,6 +74,8 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
     if o.runner.retry != 0 { o.runner.retry = 0; o.commit_queue(o.line.clone())? }
     if sample is .Failed { turn, error, no_data } && turn == o.runner.turn && o.runner.job.is_none() {
         match error.code {
+            // A failed update can reopen this same engine. Only shutdown cancels the runner.
+            .DaemonUnavailable => return .Sleep(.Some(SECOND)),
             .DiskFull => o.full(error)?,
             .ProvidersUnavailable | .NetworkUnavailable | .FetchFailed | .StorageError => o.back_off()?,
             _ => o.failed_item(error, no_data)?,
@@ -99,6 +97,7 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
         o.commit_queue(move next)?
     }
     if q.download is .Some(d) {
+        if o.line.settings.cleanup.any({ old => old.id == d.id }) { return .Sleep(.None) }
         let i = o.at(d.id) ?? return .Sleep(.Some(SECOND))
         if o.jobs[i].record.intent is .Done { .. } || o.jobs[i].is_whole(d.files[0]) {
             o.finished_item(d)?
@@ -157,7 +156,6 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
         }
         return .Watch { turn: o.runner.turn, job: d.id }
     }
-    if !o.line.settings.cleanup.is_empty() { return .Sleep(.None) }
     let pack = false
     if q.video.episode is .Some(e) && o.line.at(q.video.title) is .Some(i) {
         pack = o.line.batches[i].items.any({ other => other.waiting() && other.video.episode is .Some(another) && another.season == e.season && another != e })
