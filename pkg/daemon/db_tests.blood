@@ -42,6 +42,40 @@ test "migrating backs up the old database first" {
     }
 }
 
+test "the queue migrates a populated version 9 without changing downloads, plays, watched or library" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        with_db({ path =>
+            let steps = migrations()
+            steps.truncate(9)
+            let db = connect_with(path, steps)?
+            let job = stored_job(7)
+            job.home = .Plays(Play { watched_at: 5000, by_hand: true, folder: host.Identity { device: 3, inode: 4 } })
+            let card = core.TitleCard { id: core.TitleId.parse("tt9999901")?, kind: .Series, name: "Harbor Lights", year: .Some(2019), rating: .None }
+            let watched = core.Watched { video: core.VideoRef.parse("tt9999901:1:1")?, position: 42.0, duration: .None, release: .None, at: 50 }
+            {
+                let old = Store.open(db)?
+                defer old.close()
+                old.insert(job, .Some(b("torrent")), 100)?
+                old.insert(stored_job(8), .None, 101)?
+                let shelf = Shelf.on(old.conn.share(), db)
+                defer shelf.close()
+                shelf.watch(watched)?
+                shelf.save_title(card, 100)?
+            }
+            let store = open_at(path)?
+            defer store.close()
+            let shelf = Shelf.on(store.conn.share(), db)
+            defer shelf.close()
+            let jobs = store.jobs()?
+            expect(jobs.len() == 2 && jobs[0].record == job && jobs[1].record == stored_job(8))
+            expect(jobs[0].metainfo == .Some(b("torrent")))
+            expect(shelf.saved()? == [card] && shelf.recent(10)? == [watched])
+            expect(run(path, "PRAGMA user_version")? == 10)
+            expect(run(path, "SELECT count(*) FROM queue_titles")? == 0)
+        })?
+    }
+}
+
 test "a failed migration leaves the database as it was" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("db")?
@@ -51,7 +85,7 @@ test "a failed migration leaves the database as it was" {
         let steps = migrations()
         steps.push("CREATE TABLE extra (a TEXT) STRICT;\nALTER TABLE nothing ADD COLUMN note TEXT;")
         assert (try connect_with(path, steps)) is .Err(_)
-        assert run(path, "PRAGMA user_version")? == 9
+        assert run(path, "PRAGMA user_version")? == migrations().len().to_i64()
         assert run(path, "SELECT count(*) FROM sqlite_schema WHERE name = 'extra'")? == 0
     }
 }
@@ -65,9 +99,10 @@ test "a newer schema is refused" {
         let _ = run(path, "PRAGMA user_version = 99")?
         let e = refused(path)
         assert e.code == core.ErrorCode.StateCorrupt
-        assert e.message == "the state database $path is from a newer torrential (schema version 99; this version reads up to 9)"
+        let version = migrations().len()
+        assert e.message == "the state database $path is from a newer torrential (schema version 99; this version reads up to $version)"
         assert e.hint == Option.Some("install the newer torrential again")
-        let backup = "${host.folder(dir)}/state.v9.bak"
+        let backup = "${host.folder(dir)}/state.v$version.bak"
         let text: [u8] = "the state before the update"
         std.sys.Fs.write(backup, text.to_vec())?
         assert refused(path).hint == Option.Some("install the newer torrential again, or stop it and replace $path with $backup, the state from before the update")
