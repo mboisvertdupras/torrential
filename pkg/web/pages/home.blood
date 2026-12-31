@@ -233,6 +233,7 @@ fn search_overlay(a: App) -> web.dom.Node needs { Page } {
             link(web.route.torrents(h.words, false), "", [], [txt("Search torrents")]),
         ]),
         part("div", "matches", .Matches, h.matches, 0),
+        if a.route is .Downloads { none() } else { disk_alert(a) },
     ])
 }
 

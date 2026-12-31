@@ -12,10 +12,12 @@ fn App.backdrop(mut a: App) needs { Page } {
     let stage = web.js.GLOBAL.get("artwork")
     let lens = if a.home.open { 1.0 } else if a.route is .Home { .. } | .Title { .. } { 0.0 } else { 0.6 }
     let id = a.title_id()
-    let src = match a.kept.pages.get(id) {
-        .Some(page) => if page.details.art.background { web.api.art_url(id, .Background) }
-            else if page.details.art.poster { web.api.art_url(id, .Poster) } else { "" },
-        .None => if a.kept.error.is_some() { "" } else { a.background.clone() },
+    let src = if a.route is .Downloads { a.queue.art() } else {
+        match a.kept.pages.get(id) {
+            .Some(page) => if page.details.art.background { web.api.art_url(id, .Background) }
+                else if page.details.art.poster { web.api.art_url(id, .Poster) } else { "" },
+            .None => if a.kept.error.is_some() { "" } else { a.background.clone() },
+        }
     }
     if src != a.background {
         a.background = src
@@ -237,6 +239,8 @@ fn hero(a: App, page: core.TitlePage, home: bool) -> web.dom.Node needs { Page }
         actions.push(say("span", "unaired", "No episode has aired yet."))
     }
     if home { actions.push(link(web.route.title(id, .None, .None), "quiet", [], [txt("Details")])) }
+    else if d.card.kind == .Film { actions.push(download_button(a.queue, core.VideoRef { title: d.card.id.clone(), episode: .None })) }
+    else if a.title.season is .Some(i) { actions.push(series_download(a, d, d.seasons[i].number)) }
     actions.push(press("round", .Title(.Save), [set("aria-pressed", word(page.saved)), set("aria-label", "Save ${d.card.name}")], [
         svg("24l:M12 5v14|M5 12h14", "glyph"),
     ]))

@@ -57,6 +57,8 @@ fn App.title_name(a: App) needs { Page } {
 
 fn App.title_mounted(mut a: App) needs { Page } {
     a.title = TitleView {}
+    // Queueing should choose a source for this screen even if the drawer was never opened.
+    if !a.decoding.asked { a.when_decoding_known(.Idle) }
     a.title_name()
     a.title_ask(a.title_id())
 }
@@ -162,7 +164,7 @@ fn App.title_saved(mut a: App, id: str, saved: bool) {
 
 fn title_view(a: App, id: str) -> web.dom.Node needs { Page } {
     match a.kept.pages.get(id) {
-        .Some(_) => part("main", "page", .Details, a.turn, 0),
+        .Some(_) => part("main", "page", .Details, a.turn, a.queue.turn),
         .None => match a.kept.error {
             .Some(error) => box("main", "cinema empty", [
                 say("h1", "text-lg font-medium text-ink", "This title cannot be shown"),
@@ -178,7 +180,7 @@ pub fn details_view(a: App) -> web.dom.Node needs { Page } {
     let page = match a.kept.pages.get(a.title_id()) { .Some(p) => p, .None => return box("main", "", []) }
     el("main", "cinema title arriving", [set("id", "view")], [
         hero(a, page, false),
-        if a.title.season is .Some(i) { part("section", "episodes", .Episodes, a.title.turn, i) } else { none() },
+        if a.title.season.is_some() { part("section", "episodes", .Episodes, a.title.turn, a.queue.turn) } else { none() },
         match a.kept.similar.get(a.title_id()) {
             .Some(cards) => row("More like this", [poster(c) for c in cards], none(), ""),
             .None => none(),
@@ -249,7 +251,7 @@ fn sources_view(a: App) -> web.dom.Node needs { Page } {
     el("dialog", "", [
         set("id", "sources"), set("aria-label", "Sources"), set("data-overlay", ""), ready(.Cinema(.Open)),
         on("cancel", .Title(.Sources)), on("click", .Title(.Outside)),
-    ], [div("sheet", items)])
+    ], [div("sheet", items), disk_alert(a)])
 }
 
 pub fn video_of(text: str) -> Option<core.VideoRef> { match (try core.VideoRef.parse(text)) { .Ok(v) => .Some(v), .Err(_) => .None } }
@@ -289,12 +291,12 @@ fn episodes_view(a: App) -> web.dom.Node needs { Page } {
     let shown = seasons[a.title.season ?? 0]
     let options = [el("option", "", [set("value", "$n")], [txt(web.words.season_name(n))]).keyed("$n") for n in season_order(seasons)]
     let picker = el("select", "season", [set("name", "season"), set("aria-label", "Season"), holds("${shown.number}"), on("change", .Title(.Season))], options)
-    let cards = [episode_card(page, e, a.title.next) for e in shown.episodes]
+    let cards = [episode_card(page, e, a.title.next, a.queue) for e in shown.episodes]
     if cards.is_empty() { cards.push(say("p", "", "No episodes are listed for this season.")) }
     row("Episodes", cards, picker, "${shown.number}")
 }
 
-fn episode_card(page: core.TitlePage, e: core.EpisodeInfo, next: str) -> web.dom.Node needs { Page } {
+fn episode_card(page: core.TitlePage, e: core.EpisodeInfo, next: str, queue: QueueBook) -> web.dom.Node needs { Page } {
     let video = core.VideoRef { title: page.details.card.id.clone(), episode: .Some(e.episode) }
     let id = video.title.text()
     let watched = none()
@@ -314,5 +316,6 @@ fn episode_card(page: core.TitlePage, e: core.EpisodeInfo, next: str) -> web.dom
     div(if !e.has_aired { "card episode soon" } else if now { "card episode now" } else { "card episode" }, [
         if e.has_aired { link(web.route.play(video.text(), .None), "", [set_if(now, "aria-current", "true")], kids) }
         else { el("button", "", [disabled(true)], kids) },
+        if e.has_aired { download_button(queue, video) } else { none() },
     ]).keyed(video.text())
 }
