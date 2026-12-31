@@ -1,0 +1,63 @@
+namespace web
+
+test "the picker counts just the aired episodes still to add, including specials only on request" {
+    let id = core.TitleId.parse("tt9999901")?
+    let one = core.EpisodeInfo {
+        episode: core.Episode { season: 2, episode: 1 }, name: .None, aired: .Some(1), has_aired: true, overview: .None, thumbnail: false,
+    }
+    let seasons: Vec<core.Season> = [
+        core.Season { number: 0, episodes: [core.EpisodeInfo { episode: core.Episode { season: 0, episode: 1 }, ..one.clone() }] },
+        core.Season { number: 2, episodes: [
+            one.clone(), core.EpisodeInfo { episode: core.Episode { season: 2, episode: 2 }, ..one.clone() },
+            core.EpisodeInfo { episode: core.Episode { season: 2, episode: 3 }, has_aired: false, ..one },
+        ] },
+    ]
+    let q = QueueBook {}
+    q.states.put("tt9999901:2:1", Mark.Ready)
+    assert needed(q, id, seasons, .None) == (2, 1)
+    assert needed(q, id, seasons, .Some(0)) == (1, 1)
+    q.states.put("tt9999901:2:2", Mark.Queued)
+    assert needed(q, id, seasons, .Some(2)) == (2, 0)
+}
+
+test "failed episodes neither block nor count, and a pack on two lists is not another download" {
+    let card = core.TitleCard { id: core.TitleId.parse("tt9999901")?, kind: .Series, name: "Harbor Lights", year: .None, rating: .None }
+    let id = core.TorrentId { bytes: [1; 20] }
+    let failed = waiting_item(core.VideoRef.parse("tt9999901:1:1")?, .None, 10)
+    failed.state = .Failed
+    failed.error = .Some(core.Error.new(.NoSource, "no source"))
+    let active = waiting_item(core.VideoRef.parse("tt9999901:1:3")?, .None, 10)
+    active.job = .Some(id)
+    active.state = .Active
+    let q = QueueBook {}
+    q.shown.titles = [
+        core.QueueTitle { title: card.clone(), items: [failed, waiting_item(core.VideoRef.parse("tt9999901:1:2")?, .None, 10), active] },
+    ]
+    q.shown.ready = [core.ReadyTitle { title: card, items: [
+        core.ReadyItem { video: core.VideoRef.parse("tt9999901:1:4")?, name: .None, job: id, size: 10 },
+    ] }]
+    q.index()
+    provide { web.js.Js.Fake } {
+        let reply = core.QueueReply { queue: q.shown.clone(), removed: .Some(1), undo: .Some("token") }
+        let read = web.wire.read<core.QueueReply>(core.json.encode(reply))
+        assert read is .Some(r) && r.undo == reply.undo && r.queue.titles[0].items[0].error is .Some(e) && e.message == "no source"
+    }
+    assert q.owns(id) && q.remaining == 2 && current(q.shown.titles[0]) == 2
+    assert q.mark("tt9999901:1:1") == .Failed && q.mark("tt9999901:1:4") == .Ready
+    q.preview(.Remove { id: "tt9999901", video: .Some("tt9999901:1:3"), ready: false }, Kept {})
+    assert q.remaining == 1 && current(q.shown.titles[0]) == 1
+    q.preview(.Remove { id: "tt9999901", video: .Some("tt9999901:1:2"), ready: false }, Kept {})
+    assert q.remaining == 0 && q.order.is_empty() && q.owns(id)
+    q.preview(.Retry("tt9999901"), Kept {})
+    assert q.remaining == 1 && q.order == [0]
+
+    // Another screen can put a deleted video back before the Undo window ends.
+    let remove = Edit.Remove { id: "tt9999901", video: .None, ready: true }
+    let restored = q.shown.clone()
+    q.remember(remove)
+    q.preview(remove, Kept {})
+    q.taken[0].token = "token"
+    assert q.shown.ready.is_empty() && q.owns(id)
+    q.received(restored)
+    assert q.taken.is_empty() && q.mark("tt9999901:1:4") == .Ready
+}
