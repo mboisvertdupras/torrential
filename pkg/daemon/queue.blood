@@ -1,0 +1,281 @@
+/// The owner's queue. A title keeps its place even while all its episodes are out for undo. The head is named, not
+/// implied by the order: adding episode 1 while 2 downloads must not interrupt 2.
+namespace daemon
+
+@derive(Eq, core.Wire)
+struct QueueSettings {
+    paused: bool = false
+    head: Option<core.VideoRef> = .None
+    serial: u64 = 0
+    full: Option<FullDisk> = .None
+    /// A rejected trial's files still to take away, after the engine has let go.
+    cleanup: Vec<CopyOf> = []
+}
+
+@derive(Copy, Eq, core.Wire)
+struct FullDisk { required: u64, since: i64 }
+
+@derive(Eq, core.Wire)
+struct Batch { card: core.TitleCard, items: Vec<Queued> = [] }
+
+@derive(Eq, core.Wire)
+struct Queued {
+    video: core.VideoRef
+    name: Option<str>
+    estimate: u64
+    player: core.Player
+    download: Option<CopyOf> = .None
+    rejected: Vec<core.TorrentId> = []
+    replaced: bool = false
+    /// Why the job is paused, rather than a pause the person asked for elsewhere.
+    held: bool = false
+    trial: bool = false
+    verified: u64 = 0
+    error: Option<core.Error> = .None
+    finished: Option<i64> = .None
+    removed: Option<Undo> = .None
+}
+
+@derive(Eq, core.Wire)
+struct CopyOf {
+    id: core.TorrentId
+    /// The video first, then the subtitles. Never infer ownership from the torrent's selection.
+    files: Vec<u32>
+    size: u64
+    made: bool
+    /// Which files the play added. What was selected already is not a rejected trial's to take away.
+    added: Vec<u32> = []
+    before: Option<BeforeTrial> = .None
+    restore: bool = false
+    pins: Vec<FilePin> = []
+}
+
+@derive(Eq, core.Wire)
+struct BeforeTrial { selection: core.Selection, intent: Intent }
+
+@derive(Copy, Eq, core.Wire)
+struct FilePin { index: u32, device: u64, inode: u64, parent_device: u64, parent_inode: u64, size: u64 }
+
+@derive(Eq, core.Wire)
+struct Undo { token: str, until: i64 }
+
+fn Queued.waiting(q: Queued) -> bool { q.removed.is_none() && q.finished.is_none() && q.error.is_none() }
+
+fn Queued.job(q: Queued) -> Option<core.TorrentId> { match q.download { .Some(d) => .Some(d.id), .None => .None } }
+
+fn Batch.listed(b: Batch) -> bool { b.items.any({ q => q.removed.is_none() && q.finished.is_none() }) }
+
+fn Batch.order(mut b: Batch) {
+    b.items.sort_by { a, b => (a.video.episode ?? FIRST).cmp(b.video.episode ?? FIRST) }
+}
+
+const FIRST: core.Episode = core.Episode { season: 0, episode: 0 }
+
+struct Lineup { settings: QueueSettings = QueueSettings {}, batches: Vec<Batch> = [] }
+
+fn Store.queue(s: Store) -> Lineup needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { core.Error } {
+    let l = Lineup {}
+    for r in rows(s.path, s.conn, "SELECT settings FROM download_queue", [])? {
+        match json_of<QueueSettings>(r.text(0)) {
+            .Some(settings) => l.settings = settings,
+            .None => daemon.log.say("the download queue's settings cannot be read"),
+        }
+    }
+    for r in rows(s.path, s.conn, "SELECT title, items FROM queue_titles ORDER BY place", [])? {
+        let id = r.text(0) ?? ""
+        if json_of<Batch>(r.text(1)) is .Some(b) && b.card.id.text() == id && b.items.all({ q => q.video.title == b.card.id }) { l.batches.push(b) }
+        else { daemon.log.say("the queued title $id cannot be read") }
+    }
+    l
+}
+
+/// Saves just the titles that changed. Progress belongs to the download and never rewrites the queue.
+fn save_queue(mut tx: Link, old: Lineup, next: Lineup) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if old.settings != next.settings {
+        tx.run("INSERT OR REPLACE INTO download_queue (one, settings) VALUES (1, ?1)", [text(core.json.encode(next.settings))])?
+    }
+    for b in old.batches {
+        if next.at(b.card.id).is_none() { tx.run("DELETE FROM queue_titles WHERE title = ?1", [text(b.card.id.text())])? }
+    }
+    for i in 0..next.batches.len() {
+        if i < old.batches.len() && old.batches[i] == next.batches[i] { continue }
+        let b = next.batches[i]
+        tx.run("INSERT OR REPLACE INTO queue_titles (title, place, items) VALUES (?1, ?2, ?3)", [text(b.card.id.text()), signed(i), text(core.json.encode(b))])?
+    }
+}
+
+fn Store.save_queue(s: Store, old: Lineup, next: Lineup) needs { std.sys.Fs } fails { core.Error } {
+    kept<()>(s.path, try { s.conn.transaction<()>({ mut tx => save_queue(mut tx, old, next)? })? })?
+}
+
+fn Lineup.at(l: Lineup, title: core.TitleId) -> Option<u64> { l.batches.find_index { b => b.card.id == title } }
+
+fn Lineup.place(l: Lineup, video: core.VideoRef) -> Option<(u64, u64)> {
+    let i = l.at(video.title)?
+    .Some((i, l.batches[i].items.find_index({ q => q.video == video })?))
+}
+
+fn Lineup.head(l: Lineup) -> Option<Queued> {
+    let (i, j) = l.place(l.settings.head.clone()?)?
+    .Some(l.batches[i].items[j].clone())
+}
+
+fn Lineup.choose(mut l: Lineup) {
+    l.batches.retain({ b => !b.items.is_empty() })
+    if l.head() is .Some(q) && q.waiting() { return }
+    l.settings.head = .None
+    l.settings.full = .None
+    for b in l.batches { for q in b.items { if q.waiting() { l.settings.head = .Some(q.video.clone()); return } } }
+}
+
+/// An add is expanded once, outside the owner. A missing air date is not a date in the past.
+pub struct Addition { batch: Batch, skipped: u64 }
+
+pub fn expansion(t: core.TitleDetails, season: Option<u32>, episode: Option<u32>, player: core.Player, now: i64) -> Addition fails { core.Error } {
+    let b = Batch { card: t.card.clone() }
+    let estimate = (t.runtime_min ?? 0).to_u64() * 27_000_000
+    let skipped: u64 = 0
+    if t.card.kind == core.TitleKind.Film {
+        if season.is_some() || episode.is_some() { fail core.Error.new(.Usage, "${t.card.name} is a film") }
+        b.items.push(Queued { video: core.VideoRef { title: t.card.id.clone(), episode: .None }, name: .None, estimate, player })
+    } else {
+        if episode.is_some() && season.is_none() { fail core.Error.new(.Usage, "an episode needs a season") }
+        for s in t.seasons {
+            if season.is_none() && s.number == 0 || season.is_some() && season != .Some(s.number) { continue }
+            for e in s.episodes {
+                if episode.is_some() && episode != .Some(e.episode.episode) { continue }
+                if !e.aired_by(now) { skipped += 1; continue }
+                let video = core.VideoRef { title: t.card.id.clone(), episode: .Some(e.episode) }
+                b.items.push(Queued { video, name: e.name.clone(), estimate, player })
+            }
+        }
+        if skipped == 0 && b.items.is_empty() && season.is_some() { fail core.Error.new(.NotFound, "${t.card.name} has no such season or episode") }
+    }
+    Addition { batch: b, skipped }
+}
+
+pub enum QueueEdit {
+    Show,
+    Add(Addition),
+    Remove { title: Option<core.TitleId>, videos: Vec<core.VideoRef>, ready: bool },
+    Undo(str),
+    Move { title: core.TitleId, to: u64 },
+    Pause(bool),
+    Retry(core.TitleId),
+}
+
+fn Lineup.add(mut l: Lineup, a: Addition) -> u64 {
+    let id = a.batch.card.id.clone()
+    let known: std.Set<core.VideoRef> = std.Set.new()
+    let restored: u64 = 0
+    if l.at(id) is .Some(i) {
+        for q in mut l.batches[i].items {
+            let _ = known.insert(q.video.clone())
+            if q.removed.is_some() && a.batch.items.any({ item => item.video == q.video }) { q.removed = .None; restored += 1 }
+        }
+    }
+    let more: Vec<Queued> = []
+    for q in a.batch.items { if known.insert(q.video.clone()) { more.push(q.clone()) } }
+    let count = more.len()
+    if count == 0 { return restored }
+    let i = l.at(id) ?? l.batches.len()
+    if i == l.batches.len() { l.batches.push(Batch { card: a.batch.card.clone() }) }
+    else if !l.batches[i].listed() {
+        if l.batches.try_remove(i) is .Some(b) { l.batches.push(b); i = l.batches.len() - 1 }
+    }
+    l.batches[i].card = a.batch.card.clone()
+    for q in move more { l.batches[i].items.push(q) }
+    l.batches[i].order()
+    count + restored
+}
+
+fn Lineup.reorder(mut l: Lineup, title: core.TitleId, to: u64) fails { core.Error } {
+    let visible = [i for i in 0..l.batches.len() if l.batches[i].listed()]
+    let from = visible.find_index({ i => l.batches[i].card.id == title }) ?? fail core.Error.new(.NotFound, "that title is not in the queue")
+    if to >= visible.len() { fail core.Error.new(.Usage, "that place is past the end of the queue") }
+    if from == to { return }
+    let b = l.batches.try_remove(visible[from]) ?? return
+    l.batches.insert(visible[to], b) ?? fail core.Error.internal("the title has no place in the queue")
+    if l.settings.head is .Some(h) {
+        for b in l.batches {
+            if b.items.any({ q => q.waiting() }) {
+                if b.card.id != h.title { l.settings.head = .None }
+                break
+            }
+        }
+    }
+}
+
+fn Lineup.edit(mut l: Lineup, edit: QueueEdit, now: i64, undo_ms: i64, mut reply: core.QueueReply) fails { core.Error } {
+    match edit {
+        .Show => {},
+        .Pause(paused) => l.settings.paused = paused,
+        .Move { title, to } => l.reorder(title, to)?,
+        .Add(a) => {
+            let n = l.add(a)
+            reply.added = .Some(n)
+            reply.skipped = .Some(a.skipped + a.batch.items.len() - n)
+        },
+        .Retry(title) => {
+            let i = l.at(title) ?? fail core.Error.new(.NotFound, "that title is not in the queue")
+            for q in mut l.batches[i].items {
+                if q.removed.is_none() && q.error.is_some() { q.error = .None; q.rejected = []; q.replaced = false }
+            }
+        },
+        .Remove { title, videos, ready } => {
+            if title.is_some() == !videos.is_empty() { fail core.Error.new(.Usage, "give a title or a list of videos") }
+            let token = "$now-${l.settings.serial}"
+            let n: u64 = 0
+            for b in mut l.batches {
+                for q in mut b.items {
+                    if q.removed.is_some() || q.finished.is_some() != ready { continue }
+                    if title == .Some(q.video.title.clone()) || videos.contains(q.video) {
+                        q.removed = .Some(Undo { token: token.clone(), until: now + undo_ms })
+                        n += 1
+                    }
+                }
+            }
+            reply.removed = .Some(n)
+            reply.undo = .Some(token)
+        },
+        .Undo(token) => {
+            let found = false
+            for b in mut l.batches {
+                for q in mut b.items {
+                    if q.removed is .Some(u) && u.token == token && now < u.until { q.removed = .None; found = true }
+                }
+            }
+            if !found { fail core.Error.new(.NotFound, "it is too late to undo that") }
+        },
+    }
+    l.choose()
+}
+
+fn Lineup.snapshot(l: Lineup, status: core.QueueStatus, space: Option<core.QueueSpace>, verified: u64) -> core.Queue {
+    let titles: Vec<core.QueueTitle> = []
+    let ready: Vec<(i64, core.ReadyTitle)> = []
+    for b in l.batches {
+        let items: Vec<core.QueueItem> = []
+        let done: Vec<core.ReadyItem> = []
+        let latest: i64 = 0
+        for q in b.items {
+            if q.removed.is_some() { continue }
+            if q.finished is .Some(at) && q.download is .Some(d) {
+                latest = std.num.max<i64>(latest, at)
+                done.push(core.ReadyItem { video: q.video.clone(), name: q.name.clone(), size: d.size, job: d.id })
+                continue
+            }
+            let active = l.settings.head == .Some(q.video.clone())
+            let state: core.QueueState = if q.error.is_some() { .Failed } else if active { .Active } else { .Waiting }
+            let size: Option<u64> = match q.download { .Some(d) => .Some(d.size), .None => .None }
+            items.push(core.QueueItem {
+                video: q.video.clone(), name: q.name.clone(), state, error: q.error.clone(), estimate: size ?? q.estimate,
+                size, verified: if active { verified } else { q.verified }, job: q.job(),
+            })
+        }
+        if !items.is_empty() { titles.push(core.QueueTitle { title: b.card.clone(), items }) }
+        if !done.is_empty() { ready.push((latest, core.ReadyTitle { title: b.card.clone(), items: done })) }
+    }
+    ready.sort_by { a, b => b.0.cmp(a.0) }
+    core.Queue { paused: l.settings.paused, status: status.clone(), space, titles, ready: [r.1.clone() for r in ready] }
+}

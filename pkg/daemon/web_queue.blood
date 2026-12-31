@@ -1,0 +1,41 @@
+namespace daemon.web
+
+@derive(core.Wire)
+struct Add { title: core.TitleId, season: Option<u32>, episode: Option<u32>, viewer: Option<Measured> }
+
+@derive(core.Wire)
+struct Remove { title: Option<core.TitleId>, videos: Option<Vec<core.VideoRef>> }
+
+@derive(core.Wire)
+struct MoveTitle { title: core.TitleId, to: u64 }
+
+@derive(core.Wire)
+struct TryAgain { title: core.TitleId }
+
+@derive(core.Wire)
+struct Undo { undo: str }
+
+@derive(Copy, core.Wire)
+struct PauseQueue { paused: bool }
+
+fn queue(ctx: daemon.Ctx, request: daemon.http.Request, route: str, asker: daemon.devices.Asker) -> str needs { daemon.http.Serving } fails { core.Error } {
+    let edit: daemon.QueueEdit = match route {
+        "queue/add" => {
+            let a = body<Add>(request)?
+            let viewer: Option<core.Viewer> = match a.viewer { .Some(m) => .Some(m.viewer()?), .None => .None }
+            let title = daemon.titles.Catalog.title(a.title)?
+            .Add(daemon.expansion(title, a.season, a.episode, player(viewer, .None, asker), daemon.log.now())?)
+        },
+        "queue/remove" | "queue/delete" => {
+            let a = body<Remove>(request)?
+            .Remove { title: a.title.clone(), videos: a.videos ?? [], ready: route == "queue/delete" }
+        },
+        "queue/undo" => .Undo(body<Undo>(request)?.undo),
+        "queue/move" => { let a = body<MoveTitle>(request)?; .Move { title: a.title.clone(), to: a.to } },
+        "queue/pause" => .Pause(body<PauseQueue>(request)?.paused),
+        "queue/retry" => .Retry(body<TryAgain>(request)?.title),
+        _ => .Show,
+    }
+    let reply = ctx.queue(edit)?
+    if edit is .Show { core.json.encode(reply.queue) } else { core.json.encode(reply) }
+}

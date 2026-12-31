@@ -28,7 +28,12 @@ fn Ctx.ranks(c: Ctx, player: core.Player) -> Ranks needs { std.sys.Fs, std.sys.C
 
 /// Searches, and puts what is found so far in `heard` as each source answers. Whoever hears a part records it.
 pub fn Ctx.search_into(c: Ctx, query: core.SearchQuery, heard: std.sync.Shared<Feed<search.Progress>>) -> core.SearchResult needs { Working } fails { core.Error } {
+    c.ranked_search(query, heard, false)?
+}
+
+pub fn Ctx.ranked_search(c: Ctx, query: core.SearchQuery, heard: std.sync.Shared<Feed<search.Progress>>, queue: bool) -> core.SearchResult needs { Working } fails { core.Error } {
     let ranks = c.ranks(query.profile.player)
+    ranks.queue = queue
     let found: Result<core.SearchResult, core.Error> = try Finder.search(query, ranks, heard)
     ranks.release()
     c.recorded(found?)

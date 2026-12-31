@@ -1,0 +1,310 @@
+namespace daemon
+
+/// Only the owner changes the line. The runner goes away to search or to ask the engine how much of one file it has.
+/// Its answer belongs to one turn, never to the next item, even if both use the same torrent.
+struct Runner {
+    turn: u64 = 1
+    job: Option<core.TorrentId> = .None
+    verified: u64 = 0
+    advancing: Option<u64> = .None
+    retry: u64 = 0
+    delay: u64 = 0
+    failures: Vec<core.VideoRef> = []
+    due: Option<i64> = .None
+    space: Option<core.QueueSpace> = .None
+    cards: std.BTreeMap<core.TorrentId, core.TitleCard> = std.BTreeMap.new()
+}
+
+fn Owner.queue_job(o: Owner, id: core.TorrentId) -> bool { o.runner.job == .Some(id) }
+
+fn Owner.queue_dir(o: Owner) -> str {
+    if o.runner.job is .Some(id) && o.at(id) is .Some(i) { return o.jobs[i].record.dir.clone() }
+    o.config.default_dir.clone()
+}
+
+fn Owner.wake_queue(o: Owner) { o.hub.with { h => h.queue.ring() } }
+
+fn Owner.interrupt(mut o: Owner) {
+    o.runner.turn += 1
+    o.runner.advancing = .None
+    o.wake_queue()
+}
+
+fn Owner.queue_status(o: Owner) -> core.QueueStatus {
+    if o.line.settings.paused { return .Paused }
+    let video = o.line.settings.head.clone() ?? return .Idle
+    if o.line.settings.full is .Some(f) {
+        let free = match o.runner.space { .Some(s) => s.free, .None => 0 }
+        return .WaitingSpace { missing: std.num.max<u64>(1, less(f.required, free)), since: f.since }
+    }
+    if o.waiting_for.is_some() || o.runner.retry != 0 { return .WaitingNetwork { interface: o.waiting_for.clone() } }
+    if o.runner.job.is_some() { .Downloading { video } } else { .Finding { video } }
+}
+
+fn Owner.queue_news(o: Owner) {
+    let active: Option<core.QueueProgress> = .None
+    if o.queue_status() is .Downloading { video } && o.line.head() is .Some(q) && q.download is .Some(d) && o.at(d.id) is .Some(i) {
+        let rate = o.jobs[i].stats.down_rate
+        active = .Some(core.QueueProgress {
+            video: video.clone(), job: d.id, verified: o.runner.verified, size: d.size, down_rate: rate,
+            eta: if rate == 0 { .None } else { .Some(less(d.size, o.runner.verified) / rate) },
+        })
+    }
+    let event = core.QueueEvent.Queue { revision: o.line.settings.serial, active }
+    o.hub.with { h =>
+        h.progress.with { mut p => p = (p.0 + 1, event.clone()) }
+        h.updates.bell.ring()
+    }
+}
+
+fn Lineup.due(l: Lineup) -> Option<i64> {
+    if !l.settings.cleanup.is_empty() { return .Some(0) }
+    let at: Option<i64> = .None
+    for b in l.batches { for q in b.items { if q.removed is .Some(u) { at = .Some(std.num.min<i64>(at ?? u.until, u.until)) } } }
+    at
+}
+
+fn Owner.commit_queue(mut o: Owner, move next: Lineup) needs { Owning } fails { core.Error } {
+    next.choose()
+    let changed = next.settings.head != o.line.settings.head
+    let paused = next.settings.paused != o.line.settings.paused
+    let job: Option<core.TorrentId> = match next.head() { .Some(q) => q.job(), .None => .None }
+    let stop: Option<core.TorrentId> = .None
+    if changed || paused && next.settings.paused {
+        if o.runner.job is .Some(id) && o.at(id) is .Some(i) && o.jobs[i].record.intent is .Running && !o.streamed_now(id) {
+            if o.line.settings.head is .Some(h) && next.place(h) is .Some(p) && next.batches[p.0].items[p.1].finished.is_none()
+                && next.batches[p.0].items[p.1].job() == .Some(id) && !o.shared_pack(i) {
+                next.batches[p.0].items[p.1].held = true
+                next.batches[p.0].items[p.1].verified = o.runner.verified
+                stop = .Some(id)
+            }
+        }
+    }
+    next.settings.serial = o.line.settings.serial + 1
+    o.store.save_queue(o.line, next)?
+    o.line = move next
+    o.runner.due = o.line.due()
+    if changed || job != o.runner.job {
+        o.runner.verified = match o.line.head() { .Some(q) => q.verified, .None => 0 }
+        o.runner.job = job
+        o.runner.advancing = .None
+    }
+    if changed || paused {
+        o.runner.retry = 0
+        o.runner.delay = 0
+        o.interrupt()
+    }
+    if stop is .Some(id) { o.pause([id], .None) }
+    o.queue_news()
+}
+
+/// Pausing this job must not stop a file a play or get outside the queue added to the same pack.
+fn Owner.shared_pack(o: Owner, i: u64) -> bool {
+    let wanted = o.jobs[i].wanted() ?? return false
+    for n in 0..wanted.len() { if wanted[n] && !o.line.needs_file(o.jobs[i].record.id, n.to_u32()) { return true } }
+    false
+}
+
+fn Owner.note_queue(mut o: Owner, move next: Lineup) needs { Owning } {
+    match (try o.commit_queue(move next)) { .Ok(_) => {}, .Err(e) => daemon.log.lost("save the download queue", e.line()) }
+}
+
+fn Owner.restore_queue(mut o: Owner) needs { Owning } {
+    let next = o.line.clone()
+    for b in mut next.batches {
+        for q in mut b.items {
+            if q.download.clone() is .Some(d) {
+                if !o.valid_copy(d) {
+                    q.download = .None
+                    if !q.trial { q.removed = .Some(Undo { token: "", until: 0 }) }
+                    q.trial = false
+                } else if q.trial && o.at(d.id) is .Some(i) {
+                    // The trial is recorded before get. A crash may have interrupted get before it reopened a Done pack.
+                    let r = o.jobs[i].record.clone()
+                    if !d.added.is_empty() && r.intent is .Done { .. } && r.verified < (o.jobs[i].selected_size() ?? 0) {
+                        match (try o.store.set_intent(d.id, .Running)) {
+                            .Ok(_) => o.jobs[i].record.intent = .Running,
+                            .Err(e) => daemon.log.lost("reopen a queued download", e.line()),
+                        }
+                    }
+                    if r.home is .Plays(p) && !p.by_hand {
+                        match (try o.keep_play(d.id)) { .Ok(_) => {}, .Err(e) => daemon.log.lost("keep a queued play", e.line()) }
+                    }
+                }
+            }
+        }
+    }
+    next.choose()
+    o.note_queue(move next)
+    let held: Vec<core.TorrentId> = []
+    for b in o.line.batches { for q in b.items {
+        if q.held && q.job() is .Some(id) && o.has(id) && (!o.queue_job(id) || o.line.settings.head == .Some(q.video.clone())) { held.push(id) }
+    } }
+    if !held.is_empty() { o.pause(held, .None) }
+    for id in o.ids() { o.collect_kept(id) }
+}
+
+fn Owner.valid_copy(o: Owner, d: CopyOf) -> bool {
+    let .Some(i) = o.at(d.id) else { return false }
+    let .Some(m) = o.jobs[i].metainfo else { return false }
+    let wanted = o.jobs[i].wanted() ?? return false
+    !d.files.is_empty() && d.files.all({ n => n.to_u64() < m.files.len() && wanted[n.to_u64()] }) && d.size == m.files[d.files[0].to_u64()].size
+}
+
+pub fn Ctx.queue(c: Ctx, edit: QueueEdit) -> core.QueueReply fails { core.Error } {
+    c.ask<core.QueueReply>({ move reply => .Queue { edit: edit.clone(), reply: move reply } })?
+}
+
+pub fn Ctx.whole(c: Ctx, video: core.VideoRef) -> Option<(core.TorrentId, u32)> fails { core.Error } {
+    c.ask<Option<(core.TorrentId, u32)>>({ move reply => .Whole { video: video.clone(), reply: move reply } })?
+}
+
+fn Owner.edit_queue(mut o: Owner, edit: QueueEdit) -> core.QueueReply needs { Owning } fails { core.Error } {
+    if o.stop.on { fail stopping() }
+    let reply = core.QueueReply { queue: core.Wire.blank() }
+    if !(edit is .Show) {
+        let next = o.line.clone()
+        next.edit(edit, wall_ms(), o.config.undo_ms, mut reply)?
+        if edit is .Remove { .. } { o.pin_removals(mut next)? }
+        if next.settings != o.line.settings || next.batches != o.line.batches {
+            o.commit_queue(move next)?
+            o.wake_queue()
+        }
+    }
+    let dir = o.queue_dir()
+    if o.line.settings.full.is_none() {
+        o.runner.space = match o.space(dir) { .Some(s) => .Some(core.QueueSpace { free: s.free, keep: reserve(s.total) }), .None => .None }
+    }
+    reply.queue = o.line.snapshot(o.queue_status(), o.runner.space, o.runner.verified)
+    reply
+}
+
+fn Owner.raw_pause(mut o: Owner, ids: Vec<core.TorrentId>, paused: bool) needs { Owning } {
+    if o.runner.job is .Some(id) && ids.contains(id) && o.line.settings.paused != paused {
+        let next = o.line.clone()
+        next.settings.paused = paused
+        if next.settings.head is .Some(h) && next.place(h) is .Some(p) {
+            next.batches[p.0].items[p.1].held = paused
+            next.batches[p.0].items[p.1].verified = o.runner.verified
+        }
+        o.note_queue(move next)
+    }
+}
+
+fn Owner.forgotten(mut o: Owner, id: core.TorrentId) needs { Owning } {
+    let _ = o.runner.cards.remove(id)
+    let next = o.line.clone()
+    for b in mut next.batches { b.items.retain({ q => q.job() != .Some(id) }) }
+    next.settings.cleanup.retain({ d => d.id != id })
+    if next.batches != o.line.batches || next.settings != o.line.settings {
+        o.note_queue(move next)
+        o.wake_queue()
+    }
+}
+
+/// A new claim during undo wins. A download the person took over is never permanently deleted by the queue.
+fn Owner.touch(mut o: Owner, id: core.TorrentId, files: Vec<u32>, adopt: bool) needs { Owning } fails { core.Error } {
+    let next = o.line.clone()
+    for b in mut next.batches {
+        for q in mut b.items {
+            if q.download.clone() is .Some(d) && d.id == id && (files.is_empty() || d.files.any({ n => files.contains(n) })) {
+                q.removed = .None
+                if adopt { q.download = .Some(CopyOf { made: false, added: [], before: .None, ..d.clone() }) }
+            }
+        }
+    }
+    for d in mut next.settings.cleanup {
+        if d.id == id {
+            d.files.retain({ n => !files.is_empty() && !files.contains(n) })
+            d.before = .None
+        }
+    }
+    if next.batches != o.line.batches || next.settings != o.line.settings { o.commit_queue(move next)? }
+}
+
+fn Lineup.complete(l: Lineup, id: core.TorrentId, index: u32) -> bool {
+    for b in l.batches { for q in b.items {
+        if q.finished.is_some() && q.download is .Some(d) && d.id == id && d.files.get_cloned(0) == .Some(index) { return true }
+    } }
+    false
+}
+
+fn Owner.whole(o: Owner, video: core.VideoRef) -> Option<(core.TorrentId, u32)> {
+    let (i, j) = o.line.place(video)?
+    let q = o.line.batches[i].items[j]
+    if q.finished.is_none() { return .None }
+    let d = q.download.clone()?
+    .Some((d.id, d.files.get_cloned(0)?))
+}
+
+/// Old `get <title>` downloads predate the queue. Only selected videos count, never a whole pack from its name.
+fn Owner.collect_kept(mut o: Owner, id: core.TorrentId) needs { Owning } {
+    if o.line.settings.cleanup.any({ d => d.id == id }) { return }
+    let i = o.at(id) ?? return
+    let r = o.jobs[i].record.clone()
+    let .Done { finished_at } = r.intent else { return }
+    let .Some(t) = r.title else { return }
+    if r.home is .Plays(p) && !p.by_hand { return }
+    let c = o.jobs[i].chosen() ?? return
+    let title = t.link.title.clone()
+    let film = t.link.span is .Film
+    let card = o.runner.cards.get_cloned(id) ?? core.TitleCard {
+        id: title.clone(), kind: if film { .Film } else { .Series }, name: r.name ?? title.text(), year: .None, rating: .None,
+    }
+    let next = o.line.clone()
+    let at = next.at(title) ?? next.batches.len()
+    if at == next.batches.len() { next.batches.push(Batch { card }) }
+    let listing = c.metainfo.listing()
+    let any = false
+    for f in listing {
+        if !c.wanted[f.index.to_u64()] || !(core.FileType.of(f.path) is .Some(kind) && kind.kind is .Some(.Video)) { continue }
+        let episode: Option<core.Episode> = match t.link.span { .Film => .None, .Episode(e) => .Some(e), _ => core.episode_in(f.path, c.metainfo.name) }
+        if !t.link.span.covers(episode) { continue }
+        let video = core.VideoRef { title: title.clone(), episode }
+        if next.place(video).is_some() { continue }
+        let files: Vec<u32> = [f.index]
+        if daemon.playback.around(listing, f.index) is .Some(p) {
+            for s in p.subtitles {
+                if episode is .Some(e) && core.episode_in(listing[s.to_u64()].path, c.metainfo.name) is .Some(other) && e != other { continue }
+                if c.wanted[s.to_u64()] { files.push(s) }
+            }
+        }
+        let d = CopyOf { id, files, size: f.size, made: false }
+        next.batches[at].items.push(Queued { video, name: .None, estimate: f.size, player: .External, download: .Some(d), finished: .Some(finished_at * 1000) })
+        any = true
+    }
+    if any { next.batches[at].order(); o.note_queue(move next) }
+}
+
+/// Record a trial before get can reopen a Done pack or start writing. A crash before get leaves an unstarted trial.
+fn Owner.begin_trial(mut o: Owner, id: core.TorrentId, m: Metainfo, p: PlayCommand, wanted: Vec<bool>) needs { Owning } fails { core.Error } {
+    let next = o.line.clone()
+    let video = next.settings.head ?? fail stopping()
+    let (i, j) = next.place(video) ?? fail stopping()
+    let size: u64 = 0
+    for n in p.files { size += m.files[n.to_u64()].size }
+    daemon.admission.check_size(size, daemon.admission.Cap.of(.None, p.setup_max_size), .None)?
+    let added = [n for n in p.files if !wanted[n.to_u64()]]
+    let made = !o.has(id) || next.batches[i].items.any({ q => q.download is .Some(d) && d.id == id && d.made })
+    let d = CopyOf { id, files: p.files.clone(), size: m.files[p.files[0].to_u64()].size, made, added }
+    if o.at(id) is .Some(k) {
+        d.before = .Some(BeforeTrial { selection: o.jobs[k].record.selection.clone(), intent: o.jobs[k].record.intent.clone() })
+        if !d.added.is_empty() {
+            let dir = o.jobs[k].record.dir.clone()
+            let paths = [daemon.layout.path(m, m.files[n.to_u64()], dir) for n in d.added]
+            if o.reach.ask(dir, .Taken(paths))? is .Yes(true) { d.made = false }
+        }
+    }
+    next.batches[i].items[j].download = .Some(d)
+    next.batches[i].items[j].trial = true
+    next.batches[i].items[j].held = false
+    o.commit_queue(move next)?
+}
+
+fn Owner.unstarted(mut o: Owner) needs { Owning } fails { core.Error } {
+    let next = o.line.clone()
+    let (i, j) = next.place(next.settings.head ?? return) ?? return
+    next.batches[i].items[j].download = .None
+    next.batches[i].items[j].trial = false
+    o.commit_queue(move next)?
+}

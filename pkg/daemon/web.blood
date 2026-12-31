@@ -34,6 +34,7 @@ pub fn answer(mut c: daemon.http.Connection, ctx: daemon.Ctx, request: daemon.ht
 /// The JSON that answers `request`.
 fn respond(ctx: daemon.Ctx, request: daemon.http.Request, route: str, asker: daemon.devices.Asker) -> str needs { daemon.http.Serving } fails { core.Error } {
     match (request.method, route) {
+        (.Get, "queue") | (.Post, "queue/add" | "queue/remove" | "queue/delete" | "queue/undo" | "queue/move" | "queue/pause" | "queue/retry") => queue(ctx, request, route, asker)?,
         (.Get, "me") => me(ctx, asker),
         (.Get, "devices") => devices_list(ctx, asker)?,
         (.Post, "devices/add") => devices_add(ctx, asker)?,

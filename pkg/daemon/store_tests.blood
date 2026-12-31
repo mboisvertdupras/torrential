@@ -181,7 +181,7 @@ fn from_0_4_0(path: str) needs { std.sys.Fs, std.sys.Clock } fails { core.Error 
         old.cache_metainfo(id_of(1), b("torrent"), 100)?
     }
     Store.close(open_at(path)?)
-    expect(run(path, "PRAGMA user_version")? == 9)
+    expect(run(path, "PRAGMA user_version")? == migrations().len().to_i64())
     let store = open_at(path)?
     defer Store.close(move store)
     expect(store.jobs()?[0].metainfo == Option.Some(b("torrent")))
