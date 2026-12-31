@@ -1,0 +1,240 @@
+/// The current video, then one row per title still to come. A failure has no place in that order.
+namespace web
+
+fn QueueBook.art(q: QueueBook) -> str {
+    if !q.order.is_empty() { web.api.art_url(q.shown.titles[q.order[0]].title.id.text(), .Background) }
+    else if !q.shown.ready.is_empty() { web.api.art_url(q.shown.ready[0].title.id.text(), .Background) }
+    else { "" }
+}
+
+fn next_titles(titles: Vec<core.QueueTitle>) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for i in 0..titles.len() {
+        if titles[i].items.any({ item => item.state == .Active }) { rows.insert(0, i) ?? return rows }
+        else if titles[i].items.any({ item => item.state == .Waiting }) { rows.push(i) }
+    }
+    rows
+}
+
+fn current(t: core.QueueTitle) -> u64 {
+    t.items.find_index({ i => i.state == .Active }) ?? t.items.find_index({ i => i.state == .Waiting }) ?? 0
+}
+
+fn QueueBook.fraction(q: QueueBook) -> f64 {
+    if q.order.is_empty() { return 0.0 }
+    let t = q.shown.titles[q.order[0]]
+    let i = t.items[current(t)]
+    if q.progress is .Some(p) && p.video == i.video && i.job == .Some(p.job) && p.size > 0 {
+        return std.f64.min(1.0, p.verified.to_f64() / p.size.to_f64())
+    }
+    if i.size is .Some(n) && n > 0 { std.f64.min(1.0, i.verified.to_f64() / n.to_f64()) } else { 0.0 }
+}
+
+fn downloading(a: App, item: core.QueueItem) -> str {
+    let q = a.queue
+    let (have, size) = (item.verified, item.size)
+    let state = if q.shown.paused { "Paused" } else {
+        match q.shown.status {
+            .WaitingNetwork { interface } => if interface is .Some(name) && !name.is_empty() { "Waiting for $name" } else { "Trying again shortly" },
+            .WaitingSpace { .. } => "Waiting for disk space",
+            .Paused => "Paused",
+            .Downloading { video } => if q.progress is .Some(p) && p.video == video && video == item.video && item.job == .Some(p.job) {
+                have = p.verified
+                size = .Some(p.size)
+                // A low rate alone says nothing about who is watching.
+                let watching = p.down_rate > 0 && p.down_rate <= 65_536 && a.casts.list.casts.any({ c =>
+                    c.state is .Playing && c.download is .Some(id) && id != p.job.hex()
+                })
+                let words = if watching { "Downloading slowly while someone is watching" } else { "Downloading" }
+                if p.eta is .Some(sec) && sec > 0 { "$words · ${web.format.span(sec.to_f64())} left" } else { words }
+            } else { "Downloading" },
+            .Finding { .. } | .Idle => "Finding a source",
+        }
+    }
+    if size is .Some(n) && n > 0 {
+        let done = if have == 0 && n < 1_000_000_000 { "0 MB" } else { disk_size(have) }
+        "$done of ${disk_size(n)} · $state"
+    } else { state }
+}
+
+/// No page diff for the once-a-second event. Keep the text node the renderer owns.
+fn App.queue_tick(a: App, item: core.QueueItem) needs { Page } {
+    if !(a.queue.shown.status is .Downloading { video } && item.video == video) { return }
+    if a.route is .Title { id, .. } && id == item.video.title.text() {
+        let ring = web.js.find("[data-video='${item.video.text()}'] .q-ring")
+        if ring.exists() {
+            let _ = ring.get("style").call("setProperty", [web.js.text("--done"), web.js.text(percentage(a.queue.fraction() * 100.0))])
+        }
+    }
+    if !(a.route is .Downloads) { return }
+    let bar = web.js.find("#current-bar")
+    if !bar.exists() { return }
+    let done = a.queue.fraction()
+    bar.get("firstChild").get("style").set_text("transform", "scaleX(${web.text.number(done)})")
+    bar.set_attribute("aria-valuenow", web.text.fixed(100.0 * done, 0))
+    let line = web.js.find("#status").get("firstChild")
+    let words = downloading(a, item)
+    if line.get("data").to_text() != words { line.set_text("data", words) }
+}
+
+fn thumb(id: str) -> web.dom.Node needs { Page } {
+    box("span", "pic", [artwork(web.api.art_url(id, .Background), "", "")])
+}
+
+fn play_now(video: core.VideoRef) -> web.dom.Node needs { Page } {
+    link(web.route.play(video.text(), .None), "main", [], [
+        svg("24:M7 4.6v14.8c0 .9 1 1.5 1.8 1l11.8-7.4c.7-.5.7-1.5 0-2L8.8 3.6C8 3.1 7 3.7 7 4.6Z", "glyph"),
+        say("span", "", "Play now"),
+    ])
+}
+
+fn remove_title(id: str) -> Msg { editing(.Remove { id: id.clone(), video: .None, ready: false }) }
+
+fn now_card(a: App, t: core.QueueTitle) -> web.dom.Node needs { Page } {
+    let id = t.title.id.text()
+    let item = t.items[current(t)]
+    let what = match item.video.episode {
+        .Some(e) => web.text.joined([.Some(web.words.episode_code(e)), item.name.clone()], " · "),
+        .None => match t.title.year { .Some(y) => "$y", .None => "" },
+    }
+    let done = a.queue.fraction()
+    let paused = a.queue.shown.paused
+    el("section", "now-card", [set("data-title", id)], [
+        link(web.route.title(id, .None, .None), "", [set("aria-label", t.title.name)], [
+            box("span", "pic", [
+                artwork(web.api.art_url(id, .Background), "", ""),
+                if item.video.episode is .Some(e) { artwork(web.api.art_url(id, .Thumbnail(e)), "still", "") } else { none() },
+            ]),
+        ]),
+        div("", [
+            say("h2", "", t.title.name), say("p", "", what),
+            el("div", "q-bar", [
+                set("role", "progressbar"), set("id", "current-bar"), set("aria-label", "Downloaded"),
+                set("aria-valuenow", web.text.fixed(100.0 * done, 0)),
+            ], [el("i", "", [style("transform", "scaleX(${web.text.number(done)})")], [])]).keyed(item.video.text()),
+            el("p", "", [set("id", "status")], [txt(downloading(a, item))]),
+            div("actions", [
+                play_now(item.video),
+                press("quiet", editing(.Pause(!paused)), [], [txt(if paused { "Carry on" } else { "Pause all" })]),
+                press("quiet", remove_title(id), [], [txt("Remove")]),
+            ]),
+        ]),
+    ])
+}
+
+fn covers(episodes: Vec<core.Episode>, bytes: u64, estimate: bool) -> str {
+    let seasons: Vec<u32> = []
+    for e in episodes { if !seasons.contains(e.season) { seasons.push(e.season) } }
+    let what = if episodes.is_empty() { "Film" }
+        else if episodes.len() == 1 { web.words.episode_code(episodes[0]) }
+        else {
+            let count = if seasons.len() == 1 { web.words.season_name(seasons[0]) } else { web.format.count(seasons.len(), "season") }
+            "$count · ${web.format.count(episodes.len(), "episode")}"
+        }
+    if bytes == 0 { return what }
+    let size = disk_size(bytes)
+    if estimate { "$what · about $size" } else { "$what · $size" }
+}
+
+fn next_row(t: core.QueueTitle, i: u64) -> web.dom.Node needs { Page } {
+    let id = t.title.id.text()
+    let bytes: u64 = 0
+    let episodes: Vec<core.Episode> = []
+    for item in t.items {
+        if item.state == .Failed { continue }
+        if item.video.episode is .Some(e) { episodes.push(e) }
+        if item.estimate > item.verified { bytes += item.estimate - item.verified }
+    }
+    el("li", "", [set("data-title", id), set("data-index", "$i")], [
+        el("button", "grip handle", [
+            set("aria-label", "Move ${t.title.name}: arrow up or down"), on("keydown", .Queue(.Grip(.Key))),
+            on("pointerdown", .Queue(.Grip(.Grab))), on("pointermove", .Queue(.Grip(.Drag))), on("pointerup", .Queue(.Grip(.Drop))),
+            on("pointercancel", .Queue(.Grip(.Drop))), on("lostpointercapture", .Queue(.Grip(.Drop))),
+        ], [svg("24l:M5 9h14M5 15h14", "glyph")]),
+        link(web.route.title(id, .None, .None), "", [set("title", t.title.name)], [
+            thumb(id), box("span", "", [say("b", "name", t.title.name), say("span", "sub", covers(episodes, bytes, true))]),
+        ]),
+        press("first", editing(.Move { id: id.clone(), to: 0 }), [set("aria-label", "Download ${t.title.name} first")], [
+            say("span", "", "Download first"), svg("24l:M5 5h14M12 21V9m-5 5 5-5 5 5", "glyph"),
+        ]),
+        press("grip", remove_title(id), [set("aria-label", "Remove ${t.title.name}")], [svg(CROSS_ICON, "glyph")]),
+    ]).keyed(id)
+}
+
+fn up_next(titles: Vec<core.QueueTitle>, order: Vec<u64>) -> web.dom.Node needs { Page } {
+    let first = titles[order[0]]
+    let more = first.items.count({ i => i.state != .Failed }) - 1
+    if order.len() == 1 && more == 0 { return none() }
+    let then = if order.len() > 1 { ", then" } else { "" }
+    box("section", "next", [
+        say("h2", "", "Up next"),
+        if more == 0 { none() } else { say("p", "then", "${web.format.count(more, "more episode")} of ${first.title.name}$then") },
+        box("ol", "", [next_row(titles[order[i]], i) for i in 1..order.len()]),
+    ])
+}
+
+fn ready_card(t: core.ReadyTitle) -> web.dom.Node needs { Page } {
+    let id = t.title.id.text()
+    let bytes: u64 = 0
+    let episodes: Vec<core.Episode> = []
+    for i in t.items {
+        if i.video.episode is .Some(e) { episodes.push(e) }
+        bytes += i.size
+    }
+    let play = web.route.play(t.items[0].video.text(), .None)
+    el("div", "card wide", [set("data-title", id)], [
+        link(play, "", [set("aria-label", "Play ${t.title.name}")], [thumb(id)]),
+        link(web.route.title(id, .None, .None), "ready-title", [], [
+            say("span", "name", t.title.name), say("span", "sub", covers(episodes, bytes, false)),
+        ]),
+        press("ep-get", editing(.Remove { id: id.clone(), video: .None, ready: true }), [set("aria-label", "Delete ${t.title.name}")], [svg(CROSS_ICON, "glyph")]),
+    ]).keyed(id)
+}
+
+fn failures(titles: Vec<core.QueueTitle>) -> web.dom.Node needs { Page } {
+    let rows: Vec<web.dom.Node> = []
+    for t in titles {
+        let reasons: Vec<web.dom.Node> = []
+        for i in t.items {
+            if i.state != .Failed { continue }
+            let code = match i.video.episode { .Some(e) => "${web.words.episode_code(e)} · ", .None => "" }
+            let why = match i.error { .Some(e) => web.format.sentence(e.message), .None => "Download failed." }
+            reasons.push(say("p", "", "$code$why"))
+        }
+        if reasons.is_empty() { continue }
+        let id = t.title.id.text()
+        rows.push(el("div", "failed-row", [set("data-title", id)], [
+            div("", [link(web.route.title(id, .None, .None), "name", [], [txt(t.title.name)]), div("", reasons)]),
+            press("quiet", editing(.Retry(id.clone())), [], [txt("Try again")]),
+            if t.items.any({ i => i.state != .Failed }) { none() } else {
+                press("grip", remove_title(id), [set("aria-label", "Remove ${t.title.name}")], [svg(CROSS_ICON, "glyph")])
+            },
+        ]).keyed(id))
+    }
+    if rows.is_empty() { none() } else { box("section", "failures", [say("h2", "", "Failed downloads"), div("", rows)]) }
+}
+
+fn lineup(a: App) -> web.dom.Node needs { Page } {
+    let q = a.queue.shown
+    let order = a.queue.order
+    let empty = if !a.queue.loaded { "Connecting to the torrential engine." }
+        else { "Nothing is queued. Open a film or show and choose Download, and it will be here when you want to watch." }
+    div("", [
+        box("header", "dl-top", [
+            say("h1", "", "Downloads"),
+            if q.space is .Some(s) { el("p", "", [set("id", "disk")], [txt("${disk_size(s.free)} free")]) } else { none() },
+        ]),
+        disk_alert(a),
+        if order.is_empty() { say("p", "dl-empty", empty) } else { now_card(a, q.titles[order[0]]) },
+        if order.is_empty() { none() } else { up_next(q.titles, order) },
+        failures(q.titles),
+        row("Ready to watch", [ready_card(t) for t in q.ready if !t.items.is_empty()], none(), "ready"),
+    ])
+}
+
+fn downloads_view(a: App) -> web.dom.Node needs { Page } {
+    let stamp = match a.downloads.drag { .Some(d) => d.turn, .None => a.queue.turn }
+    el("main", "cinema downloads", [set("id", "view")], [
+        part("div", "lineup", .Lineup, stamp, 0), other_downloads(a),
+    ])
+}

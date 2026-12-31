@@ -1,0 +1,165 @@
+/// The queue on a title, and the notices that follow a person from page to page.
+namespace web
+
+const DOWN_ICON: str = "24l:M12 4v11m-5-5 5 5 5-5M5 20h14"
+const CROSS_ICON: str = "24l:M7 7l10 10M17 7 7 17"
+const WAIT_ICON: str = "24l:M12 4a8 8 0 1 1 0 16 8 8 0 1 1 0-16"
+const READY_ICON: str = "24l:m5 12.5 4.5 4.5L19 7.5"
+
+fn editing(move edit: Edit) -> Msg { .Queue(.Edit(move edit)) }
+
+fn download_button(q: QueueBook, video: core.VideoRef) -> web.dom.Node needs { Page } {
+    let id = video.title.text()
+    let code = video.text()
+    let small = video.episode.is_some()
+    let mark = q.mark(code)
+    let (state, label, icon) = match mark {
+        .New => ("", "Download", DOWN_ICON),
+        .Ready => ("ready", "Downloaded", READY_ICON),
+        .Downloading => ("now", "Downloading", ""),
+        .Queued => ("waiting", "Queued", if small { WAIT_ICON } else { CROSS_ICON }),
+        .Failed => ("failed", "Failed · Try again", "24l:M4 4v6h6M4 10a8 8 0 1 1 1 7"),
+    }
+    let action: Msg = match mark {
+        .New => {
+            let (season, episode): (Option<u32>, Option<u32>) = match video.episode { .Some(e) => (.Some(e.season), .Some(e.episode)), .None => (.None, .None) }
+            editing(.Add { id, season, episode })
+        }
+        .Ready => .Follow { to: "/downloads", replace: false },
+        .Failed => editing(.Retry(id)),
+        _ => editing(.Remove { id, video: .Some(code.clone()), ready: false }),
+    }
+    let what = match video.episode { .Some(e) => "$label episode ${e.episode}", .None => label.clone() }
+    let tip = if mark == .Queued || mark == .Downloading { "$what · Take out of the queue" } else { what.clone() }
+    press(if small { "ep-get" } else { "quiet get" }, action, [
+        set("aria-label", tip), set("title", tip), set("data-state", state), set("data-video", code),
+    ], [
+        if mark == .Downloading { el("i", "q-ring", [style("--done", percentage(q.fraction() * 100.0))], []) } else { svg(icon, "glyph") },
+        if small { none() } else { say("span", "", label) },
+    ])
+}
+
+fn needed(q: QueueBook, id: core.TitleId, seasons: Vec<core.Season>, season: Option<u32>) -> (u64, u64) {
+    let (total, more) = (0u64, 0u64)
+    for s in seasons {
+        if !includes(s.number, season) { continue }
+        for e in s.episodes {
+            if !e.has_aired { continue }
+            total += 1
+            let v = core.VideoRef { title: id.clone(), episode: .Some(e.episode) }
+            if q.mark(v.text()) == .New { more += 1 }
+        }
+    }
+    (total, more)
+}
+
+fn series_download(a: App, d: core.TitleDetails, number: u32) -> web.dom.Node needs { Page } {
+    let choices: Vec<web.dom.Node> = []
+    let whole = needed(a.queue, d.card.id, d.seasons, .None)
+    let shown = needed(a.queue, d.card.id, d.seasons, .Some(number))
+    let pending = a.queue.shown.titles.find_index({ t => t.title.id == d.card.id })
+    let (state, label, icon) = ("", "Download", DOWN_ICON)
+    if whole.0 > 0 && whole.1 == 0 && shown.1 == 0 {
+        if pending is .Some(i) {
+            if !a.queue.shown.titles[i].items.any({ item => item.state == .Failed }) {
+                state = "waiting"; label = "Queued"; icon = WAIT_ICON
+            }
+        } else { state = "ready"; label = "Downloaded"; icon = READY_ICON }
+    }
+    if a.title.menu {
+        for season in [Option.Some(number), .None] {
+            let name = if season.is_some() { web.words.season_name(number) } else { "Whole series" }
+            let (total, n) = if season.is_some() { shown } else { whole }
+            let sub = if total == 0 { "No episodes out yet" }
+                else if n == 0 && pending is .Some(i) && a.queue.shown.titles[i].items.any({ item =>
+                    item.state == .Failed && item.video.episode is .Some(e) && includes(e.season, season)
+                }) { "Retry failed episodes in Downloads" }
+                else if n == 0 { "Already downloaded or queued" }
+                else {
+                    let count = web.format.count(n, if n < total { "more episode" } else { "episode" })
+                    let size = (d.runtime_min ?? 0).to_u64() * 27_000_000 * n
+                    if size == 0 { count } else { "$count · about ${gigabytes(size)}" }
+                }
+            choices.push(press("", editing(.Add { id: d.card.id.text(), season, episode: .None }), [
+                disabled(n == 0), set("role", "menuitem"),
+            ], [say("b", "", name), say("span", "", sub)]))
+        }
+    }
+    el("div", "get-wrap", [set("data-menu-root", "true")], [
+        press("quiet get", .Queue(.Menu), [set("data-state", state), set("aria-haspopup", "menu"), set("aria-expanded", word(a.title.menu))], [
+            svg(icon, "glyph"), say("span", "", label),
+        ]),
+        if a.title.menu {
+            el("div", "get-menu", [set("role", "menu"), set("data-overlay", ""), ready(.Queue(.MenuFocus)), on("keydown", .Queue(.MenuKey))], choices)
+        } else { none() },
+    ])
+}
+
+fn App.download_menu(mut a: App, open: bool) needs { Page } {
+    a.quiet = false
+    a.title.menu = open
+    if !open && active() is .Some(f) && f.within(".get-menu") { focus_still(web.js.find(".get-wrap .get")) }
+}
+
+fn App.download_menu_key(mut a: App, ev: web.js.Val) needs { Page } {
+    a.quiet = true
+    let key = ev.get("key").to_text()
+    if key == "Tab" { a.download_menu(false); return }
+    if key != "ArrowUp" && key != "ArrowDown" { return }
+    swallow(ev)
+    let buttons = ev.get("currentTarget").call("querySelectorAll", [web.js.text("button:not(:disabled)")])
+    if buttons.get_number("length") == 2.0 { focus_still(buttons.at(if buttons.at(0).same(ev.get("target")) { 1 } else { 0 })) }
+}
+
+fn disk_size(bytes: u64) -> str {
+    if bytes > 0 && bytes < 1_000_000_000 {
+        if bytes < 1_000_000 { return "less than 1 MB" }
+        return "${web.text.fixed(bytes.to_f64() / 1e6, 0)} MB"
+    }
+    gigabytes(bytes)
+}
+
+fn gigabytes(bytes: u64) -> str { "${web.text.fixed(bytes.to_f64() / 1e9, if bytes < 10_000_000_000 { 1 } else { 0 })} GB" }
+
+fn App.disk_seen(mut a: App) needs { Page } {
+    if a.queue.shown.status is .WaitingSpace { since, .. } && a.queue.told != .Some(since) {
+        a.queue.told = .Some(since)
+        web.storage.put("disk-alert", "$since")
+    }
+}
+
+fn disk_alert(a: App) -> web.dom.Node needs { Page } {
+    let .WaitingSpace { missing, since } = a.queue.shown.status else { return none() }
+    let here = a.route is .Downloads
+    if !here && (a.queue.told == .Some(since) || web.storage.get("disk-alert") == .Some("$since")) { return none() }
+    // Never suggest freeing a little less than the engine needs.
+    let need = if missing < 1_000_000_000 { "${(missing + 999_999) / 1_000_000} MB" }
+        else { "${web.text.fixed(std.f64.ceil(missing.to_f64() / 1e8) / 10.0, 1)} GB" }
+    let want = "Downloads are waiting for $need more space."
+    let left = match a.queue.shown.space {
+        .Some(s) => " ${web.text.fixed(s.free.to_f64() / 1e9, 2)} GB is left, and torrential keeps ${web.text.fixed(s.keep.to_f64() / 1e9, 2)} GB of that clear.",
+        .None => "",
+    }
+    let what = if here { " Delete something you have watched, or free up space elsewhere, and they carry on by themselves." } else { "" }
+    el("div", "disk-alert", [set("role", "alert"), set_if(!here, "id", "disk-alert")], [
+        say("b", "", "Your disk is almost full"), say("p", "", "$want$left$what"),
+        if here { none() } else { link("/downloads", "", [], [txt("See downloads")]) },
+        if here { none() } else { press("", .Queue(.Dismiss), [], [txt("Dismiss")]) },
+    ])
+}
+
+fn queue_notices(a: App) -> web.dom.Node needs { Page } {
+    let notices: Vec<web.dom.Node> = []
+    if !a.queue.notice.is_empty() { notices.push(say("p", "q-toast", a.queue.notice)) }
+    for u in a.queue.taken {
+        if u.token.is_empty() || a.queue.pending.any({ edit => edit is .Undo(token) && token == u.token }) { continue }
+        notices.push(div("q-toast", [
+            say("span", "", u.words),
+            press("", editing(.Undo(u.token.clone())), [], [txt("Undo")]),
+        ]))
+    }
+    div("cinema", [
+        if a.route is .Downloads || a.home.open || a.title.open { none() } else { disk_alert(a) },
+        el("div", "q-toasts", [set("role", "status")], notices),
+    ])
+}

@@ -247,6 +247,7 @@ fn App.remote_pressed(mut a: App, ev: web.js.Val) needs { Page } {
             // Left and Right change seasons. Up and Down must still reach the episodes and Play.
             if f.is("select.season") && (way == .Left || way == .Right) { return }
             if f.is("#search input") && way == .Down { return }
+            if f.is(".handle") && (way == .Up || way == .Down) { return }
         }
         let within = match scope_of(from, way, a.route.is_player()) { .Some(s) => s, .None => return }
         // The page's own arrow keys, such as the poster grid's, stand down: one rule moves focus everywhere.

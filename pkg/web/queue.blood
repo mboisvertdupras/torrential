@@ -1,0 +1,358 @@
+/// The queue outlives a page. Edits run in the order of the presses, but show up at once.
+namespace web
+
+pub enum Edit {
+    Add { id: str, season: Option<u32>, episode: Option<u32> },
+    Remove { id: str, video: Option<str>, ready: bool },
+    Move { id: str, to: u64 },
+    Pause(bool),
+    Retry(str),
+    Undo(str),
+}
+
+pub enum QueueMsg {
+    Read, Edited, Edit(Edit), Dismiss, Expire { token: str },
+    Menu, MenuKey, MenuFocus, Grip(GripMsg),
+}
+
+/// Keep the part that went away, both to show Undo at once and to keep its jobs out of Other downloads.
+struct Taken {
+    token: str = ""
+    words: str
+    at: u64
+    titles: Vec<core.QueueTitle> = []
+    ready: Vec<core.ReadyTitle> = []
+}
+
+pub struct QueueBook {
+    shown: core.Queue = core.Queue { paused: false, status: .Idle, space: .None, titles: [], ready: [] }
+    revision: Option<u64> = .None
+    refresh: bool = false
+    reading: bool = false
+    loaded: bool = false
+    progress: Option<core.QueueProgress> = .None
+    turn: u64 = 0
+    /// Only while an edit is away, the queue without the effects of the pending presses.
+    before: Option<core.Queue> = .None
+    pending: Vec<Edit> = []
+    taken: Vec<Taken> = []
+    notice: str = ""
+    timer: Option<Timer> = .None
+    told: Option<i64> = .None
+    jobs: Vec<core.TorrentId> = []
+    states: Table<Mark> = Table {}
+    order: Vec<u64> = []
+    remaining: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum Mark { New, Queued, Downloading, Ready, Failed }
+
+fn QueueBook.mark(q: QueueBook, video: str) -> Mark {
+    match q.states.get(video) { .Some(m) => m.to_owned(), .None => .New }
+}
+
+fn QueueBook.index(mut q: QueueBook) {
+    q.turn += 1
+    q.states = Table {}
+    q.remaining = 0
+    q.order = next_titles(q.shown.titles)
+    q.jobs.clear()
+    for t in q.shown.titles {
+        for item in t.items {
+            if item.job is .Some(id) { q.jobs.push(id) }
+            let mark: Mark = match item.state {
+                .Failed => .Failed,
+                .Active => if q.shown.status is .Downloading { video } && video == item.video { .Downloading } else { .Queued },
+                .Waiting => .Queued,
+            }
+            if mark != .Failed { q.remaining += 1 }
+            q.states.put(item.video.text(), mark)
+        }
+    }
+    for t in q.shown.ready {
+        for item in t.items { q.jobs.push(item.job); q.states.put(item.video.text(), Mark.Ready) }
+    }
+}
+
+fn QueueBook.received(mut q: QueueBook, move snapshot: core.Queue) {
+    q.shown = snapshot
+    q.loaded = true
+    q.index()
+    // Playing or adding a video again cancels its removal, even from another screen.
+    let taken = std.mem.take(mut q.taken)
+    for u in mut taken {
+        if u.token.is_empty() { continue }
+        for t in mut u.titles { t.items.retain { i => !q.states.has(i.video.text()) } }
+        for t in mut u.ready { t.items.retain { i => !q.states.has(i.video.text()) } }
+    }
+    taken.retain { u => u.titles.any({ t => !t.items.is_empty() }) || u.ready.any({ t => !t.items.is_empty() }) }
+    q.taken = move taken
+}
+
+fn QueueBook.owns(q: QueueBook, id: core.TorrentId) -> bool {
+    if q.jobs.contains(id) { return true }
+    for u in q.taken {
+        for t in u.titles { if t.items.any({ i => i.job == .Some(id) }) { return true } }
+        for t in u.ready { if t.items.any({ i => i.job == id }) { return true } }
+    }
+    false
+}
+
+/// A skipped special still belongs on the menu when the picker shows Specials.
+fn includes(number: u32, season: Option<u32>) -> bool {
+    match season { .Some(n) => number == n, .None => number != 0 }
+}
+
+fn QueueBook.add(mut q: QueueBook, d: core.TitleDetails, season: Option<u32>, episode: Option<u32>) {
+    let more: Vec<core.QueueItem> = []
+    let estimate = (d.runtime_min ?? 0).to_u64() * 27_000_000
+    if d.card.kind == .Film && q.mark(d.card.id.text()) == .New {
+        more.push(waiting_item(core.VideoRef { title: d.card.id.clone(), episode: .None }, .None, estimate))
+    }
+    for s in d.seasons {
+        if !includes(s.number, season) { continue }
+        for e in s.episodes {
+            if !e.has_aired || episode.is_some() && episode != .Some(e.episode.episode) { continue }
+            let video = core.VideoRef { title: d.card.id.clone(), episode: .Some(e.episode) }
+            if q.mark(video.text()) == .New { more.push(waiting_item(video, e.name, estimate)) }
+        }
+    }
+    if !more.is_empty() { put_back(mut q.shown, q.shown.titles.len(), core.QueueTitle { title: d.card.clone(), items: more }) }
+}
+
+fn waiting_item(video: core.VideoRef, name: Option<str>, estimate: u64) -> core.QueueItem {
+    core.QueueItem { video: video.clone(), name: name.clone(), state: .Waiting, error: .None, estimate, size: .None, verified: 0, job: .None }
+}
+
+fn put_back(mut q: core.Queue, at: u64, move title: core.QueueTitle) {
+    if q.titles.find_index({ t => t.title.id == title.title.id }) is .Some(i) {
+        q.titles[i].items.append_move(title.items)
+    } else {
+        q.titles.insert(std.num.min(at, q.titles.len()), title) ?? return
+    }
+}
+
+fn QueueBook.preview(mut q: QueueBook, edit: Edit, kept: Kept) {
+    match edit {
+        .Add { id, season, episode } => if kept.pages.get(id) is .Some(p) { q.add(p.details, season, episode) },
+        .Pause(on) => {
+            q.shown.paused = on
+            q.shown.status = if on { .Paused } else { .Idle }
+        }
+        .Move { id, to } => {
+            if q.shown.titles.find_index({ t => t.title.id.text() == id }) is .Some(i) && to < q.shown.titles.len() {
+                if q.shown.titles.try_remove(i) is .Some(t) { q.shown.titles.insert(to, t) ?? return }
+                if to == 0 {
+                    for t in mut q.shown.titles {
+                        for i in mut t.items { if i.state == .Active { i.state = .Waiting } }
+                    }
+                    q.shown.status = .Idle
+                }
+            }
+        }
+        .Retry(id) => {
+            for t in mut q.shown.titles {
+                if t.title.id.text() == id {
+                    for item in mut t.items { if item.state == .Failed { item.state = .Waiting; item.error = .None } }
+                }
+            }
+        }
+        .Remove { id, video, ready } => {
+            if ready { q.shown.ready.retain { t => t.title.id.text() != id } }
+            else {
+                for t in mut q.shown.titles {
+                    if t.title.id.text() == id { t.items.retain { i => video.is_some() && video != .Some(i.video.text()) } }
+                }
+                q.shown.titles.retain { t => !t.items.is_empty() }
+                if !q.shown.titles.any({ t => t.items.any({ i => i.state == .Active }) }) { q.shown.status = .Idle }
+            }
+        }
+        .Undo(token) => {
+            for u in q.taken {
+                if u.token != token { continue }
+                for t in u.titles { put_back(mut q.shown, u.at, t.clone()) }
+                for t in u.ready {
+                    // Another episode may have finished since Delete.
+                    if q.shown.ready.find_index({ r => r.title.id == t.title.id }) is .Some(i) {
+                        q.shown.ready[i].items.append_move(t.items.clone())
+                    } else { q.shown.ready.insert(std.num.min(u.at, q.shown.ready.len()), t.clone()) ?? return }
+                }
+            }
+        }
+    }
+    q.index()
+}
+
+fn QueueBook.remember(mut q: QueueBook, edit: Edit) {
+    let .Remove { id, video, ready } = edit else { return }
+    if ready {
+        let at = q.shown.ready.find_index({ t => t.title.id.text() == id }) ?? return
+        let t = q.shown.ready[at]
+        q.taken.push(Taken { words: "${t.title.name} deleted", at, ready: [t.clone()] })
+    } else {
+        let at = q.shown.titles.find_index({ t => t.title.id.text() == id }) ?? return
+        let t = q.shown.titles[at].clone()
+        let name = t.title.name.clone()
+        if video is .Some(v) {
+            t.items.retain { i => i.video.text() == v }
+            if video_of(v) is .Some(ref) && ref.episode is .Some(e) { name = "Episode ${e.episode}" }
+        }
+        q.taken.push(Taken { words: "$name taken out of the queue", at, titles: [t] })
+    }
+}
+
+fn Edit.request(edit: Edit, a: App) -> (str, str) needs { Page } {
+    let w = web.wire.Writer.new()
+    let verb = match edit {
+        .Add { id, season, episode } => {
+            w.text("title", id)
+            w.known_count("season", season)
+            w.known_count("episode", episode)
+            w.raw("viewer", a.viewer().wire())
+            "add"
+        }
+        .Remove { id, video, ready } => {
+            if video is .Some(v) { w.raw("videos", "[${web.wire.quoted(v)}]") } else { w.text("title", id) }
+            if ready { "delete" } else { "remove" }
+        }
+        .Move { id, to } => { w.text("title", id); w.raw("to", "$to"); "move" },
+        .Retry(id) => { w.text("title", id); "retry" },
+        .Pause(on) => { w.flag("paused", on); "pause" },
+        .Undo(token) => { w.text("undo", token); "undo" },
+    }
+    ("/api/queue/$verb", w.done())
+}
+
+fn App.queue_notice(mut a: App, words: str) needs { Page } {
+    a.clear(a.queue.timer)
+    a.queue.notice = words.clone()
+    a.queue.timer = a.after(3600.0, .Queue(.Expire { token: "" }))
+}
+
+/// One read in flight at most. News during an edit, read or drag needs only one catch-up afterwards.
+fn App.queue_read(mut a: App) needs { Page } {
+    if !a.queue.refresh || a.queue.reading || !a.queue.pending.is_empty() || a.downloads.drag.is_some() { return }
+    a.queue.reading = true
+    a.queue.refresh = false
+    let _ = a.ask_on("/api/queue", "", .Queue(.Read))
+}
+
+fn App.queue_news(mut a: App, revision: u64, move progress: Option<core.QueueProgress>) needs { Page } {
+    if a.queue.revision != .Some(revision) {
+        a.queue.revision = .Some(revision)
+        a.queue.refresh = true
+    }
+    a.queue_read()
+    a.queue.progress = progress
+    if !a.queue.order.is_empty() {
+        let at = a.queue.order[0]
+        let i = current(a.queue.shown.titles[at])
+        if a.queue.progress is .Some(p) && a.queue.shown.titles[at].items[i].job == .Some(p.job)
+            && a.queue.shown.titles[at].items[i].video == p.video {
+            a.queue.shown.titles[at].items[i].verified = p.verified
+            a.queue_tick(a.queue.shown.titles[at].items[i])
+        }
+    }
+}
+
+fn App.edit_queue(mut a: App, move edit: Edit) needs { Page } {
+    if a.title.menu { a.download_menu(false) }
+    if !a.queue.notice.is_empty() {
+        a.clear(a.queue.timer)
+        a.queue.timer = .None
+        a.queue.notice = ""
+    }
+    a.queue.remember(edit)
+    if a.queue.pending.is_empty() {
+        a.queue.before = .Some(a.queue.shown.clone())
+        let (path, body) = edit.request(a)
+        let _ = a.ask_on(path, body, .Queue(.Edited))
+    }
+    a.queue.preview(edit, a.kept)
+    a.queue.pending.push(edit)
+}
+
+fn App.queue_edited(mut a: App, reply: web.api.Reply) needs { Page } {
+    let edit = a.queue.pending.try_remove(0) ?? return
+    let token = ""
+    match (try reply.read<core.QueueReply>()) {
+        .Ok(answer) => {
+            a.queue.received(answer.queue)
+            if answer.added is .Some(n) && edit is .Add { id, episode, .. } && a.queue.pending.is_empty() {
+                let what = if episode is .Some(e) { "Episode $e" }
+                    else if a.kept.pages.get(id) is .Some(p) && p.details.card.kind == .Film { p.details.card.name.clone() }
+                    else { web.format.count(n, "episode") }
+                a.queue_notice(if n == 0 { "Already downloaded or queued" } else { "$what queued" })
+            }
+            if (answer.removed ?? 0) > 0 { token = answer.undo ?? "" }
+        }
+        .Err(e) => {
+            a.queue.shown = std.mem.take(mut a.queue.before) ?? return
+            a.queue.index()
+            a.queue_notice(web.format.sentence(e.message))
+            a.queue.refresh = true
+        }
+    }
+    if edit is .Remove { .. } && a.queue.taken.find_index({ u => u.token.is_empty() }) is .Some(i) {
+        if token.is_empty() { let _ = a.queue.taken.try_remove(i) }
+        else {
+            a.queue.taken[i].token = token.clone()
+            let _ = a.after(10000.0, .Queue(.Expire { token }))
+        }
+    }
+    if edit is .Undo(id) { a.queue.taken.retain { u => u.token != id } }
+    a.queue.before = .None
+    if !a.queue.pending.is_empty() {
+        a.queue.before = .Some(a.queue.shown.clone())
+        let (path, body) = a.queue.pending[0].request(a)
+        let _ = a.ask_on(path, body, .Queue(.Edited))
+        let pending = std.mem.take(mut a.queue.pending)
+        for next in pending { a.queue.preview(next, a.kept) }
+        a.queue.pending = move pending
+    }
+    a.queue_read()
+}
+
+fn App.queue_heard(mut a: App, move m: QueueMsg, ev: web.js.Val, reply: web.api.Reply) needs { Page } {
+    match move m {
+        .Read => {
+            a.queue.reading = false
+            if a.queue.refresh || !a.queue.pending.is_empty() || a.downloads.drag.is_some() {
+                a.queue.refresh = true
+                a.queue_read()
+                a.quiet = true
+                return
+            }
+            match (try reply.read<core.Queue>()) {
+                .Ok(q) => {
+                    if a.queue.loaded && q == a.queue.shown { a.quiet = true }
+                    else { a.queue.received(q) }
+                }
+                .Err(e) => {
+                    a.queue_notice(web.format.sentence(e.message))
+                    a.queue.refresh = true
+                }
+            }
+        }
+        .Edited => a.queue_edited(reply),
+        .Edit(edit) => a.edit_queue(move edit),
+        .Dismiss => a.disk_seen(),
+        .Expire { token } => {
+            if token.is_empty() { a.queue.notice = ""; a.queue.timer = .None }
+            else {
+                let n = a.queue.taken.len()
+                a.queue.taken.retain { u => u.token != token }
+                a.quiet = a.queue.taken.len() == n
+            }
+            if a.route.is_player() { a.quiet = true }
+        }
+        .Menu => a.download_menu(!a.title.menu),
+        .MenuKey => a.download_menu_key(ev),
+        .MenuFocus => {
+            a.quiet = true
+            if first_in(ev) is .Some(b) { focus_still(b) }
+        }
+        .Grip(g) => a.grip(g, ev),
+    }
+}

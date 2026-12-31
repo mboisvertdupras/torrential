@@ -55,6 +55,7 @@ fn App.link_is(mut a: App, now: Link) needs { Page } {
     if was == Link.Live { a.notice_rest() }
     if was == Link.Lost { a.notice_mounted() }
     if now == Link.Live { a.notice_ask() }
+    if now == Link.Lost { a.queue.revision = .None }
     // What there is to watch is asked for again when the engine comes back.
     if was == Link.Lost && now == Link.Live && a.route is .Home { .. } {
         a.shelf_ask()
@@ -114,9 +115,16 @@ pub fn App.jobs_heard(mut a: App, m: JobsMsg, ev: web.js.Val) needs { Page } {
                 a.quiet = false
                 a.link_is(.Live)
             }
+            .Some(.Queue { revision, active }) => if !a.route.is_player() { a.queue_news(revision, active) },
             .Some(.Job { job }) => {
+                let owned = a.queue.owns(job.id)
+                let progress = a.route is .Downloads && !owned && a.raw_progress(job)
                 let changed = a.jobs.put(job)
-                a.quiet = !changed && a.jobs.link == Link.Live && (a.route is .Home { .. } | .Title { .. })
+                a.quiet = a.jobs.link == Link.Live && match a.route {
+                    .Downloads => owned || progress,
+                    .Home { .. } | .Title { .. } | .Devices => owned || !changed,
+                    _ => false,
+                }
                 a.link_is(.Live)
             }
             .Some(.Removed { id }) => {
@@ -125,9 +133,10 @@ pub fn App.jobs_heard(mut a: App, m: JobsMsg, ev: web.js.Val) needs { Page } {
                 a.quiet = false
                 a.link_is(.Live)
             }
-            .Some(.Heartbeat { .. }) => if a.jobs.link != Link.Live {
-                a.quiet = false
-                a.link_is(.Live)
+            .Some(.Heartbeat { .. }) => {
+                if a.jobs.link != Link.Live { a.quiet = false; a.link_is(.Live) }
+                // A failed read of an idle queue has no progress events to retry it.
+                if !a.route.is_player() { a.queue_read() }
             },
             _ => {}
         },

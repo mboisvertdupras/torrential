@@ -26,6 +26,7 @@ struct DownloadRow {
 }
 
 pub struct DownloadsPage {
+    drag: Option<Drag> = .None
     /// In the order of the downloads.
     rows: Vec<DownloadRow> = []
     /// The turns of the app and of the downloads that `rows` are in step with.
@@ -70,7 +71,7 @@ fn App.downloads_settle(mut a: App) needs { Page } {
     for i in 0..a.jobs.all.len() {
         let of = a.jobs.all[i].id
         a.downloads.place(i, of)
-        let saves = a.jobs.all[i].status is .Done { .. } && !a.downloads.rows[i].asking
+        let saves = a.queue.loaded && !a.queue.owns(of) && a.jobs.all[i].status is .Done { .. } && !a.downloads.rows[i].asking
         if saves && !a.downloads.rows[i].listed {
             let id = of.hex()
             a.downloads.rows[i].listed = true
@@ -216,13 +217,13 @@ pub fn download_row(a: App, i: u64) -> web.dom.Node needs { Page } {
             },
         ]
     }
-    let said: Vec<web.dom.Node> = [say("p", "truncate text-pencil", job_facts(job))]
+    let said: Vec<web.dom.Node> = [say("p", "truncate text-pencil", job_facts(job)).with(set("id", "facts-$id"))]
     said.append_move(troubles(job))
     let title: web.dom.Attr = match job.name { .Some(n) => set("title", n), .None => web.dom.NO }
     box("li", "grid grid-cols-1 items-center gap-x-6 gap-y-2 py-4 sm:grid-cols-[minmax(0,1fr)_--spacing(78)]", [
         div("flex min-w-0 flex-col gap-2", [
             el("div", "truncate text-base font-medium text-ink sm:text-sm", [title], [txt(web.text.glue([name.title, " "])), say("span", "font-normal text-pencil", name.tags)]),
-            meter(if done { 1.0 } else { share(job.progress) ?? 0.0 }, "Downloaded", !(job.status is .Downloading | .Done { .. })),
+            meter(if done { 1.0 } else { share(job.progress) ?? 0.0 }, "Downloaded", !(job.status is .Downloading | .Done { .. })).with(set("id", "bar-$id")),
             div("flex flex-col gap-0.5 text-sm tabular-nums", said),
         ]),
         // The three choices are wider than the column for the buttons, so on a wide screen they take a line of their own.
@@ -230,26 +231,33 @@ pub fn download_row(a: App, i: u64) -> web.dom.Node needs { Page } {
     ])
 }
 
-fn downloads_view(a: App) -> web.dom.Node needs { Page } {
-    div("utility-page mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16", [
-        box("main", "flex flex-col gap-2 pt-[min(8vh,--spacing(16))]", [
-            div("flex items-baseline justify-between gap-4", [
-                say("h1", "text-lg font-medium text-ink", "Downloads"),
-                say("p", "text-sm text-pencil", "Removing a play deletes it. A download in your own folder asks first."),
-            ]),
-            match a.downloads.problem { .Some(error) => complaint(error, "text-sm text-pretty text-error"), .None => none() },
-            match a.downloads.notice { .Some(said) => el("p", "text-sm text-pretty text-pencil", [set("role", "status")], [txt(said)]), .None => none() },
-            if a.jobs.all.is_empty() {
-                say("p", "max-w-[60ch] pt-4 text-base text-pretty text-pencil sm:text-sm", if a.jobs.link == Link.Connecting {
-                    "Connecting to the torrential engine."
-                } else {
-                    "Nothing has been downloaded yet. What you watch shows up here."
-                })
-            } else {
-                let rows = [download_part(a, i) for i in 0..a.jobs.all.len()]
-                el("ul", "divide-y divide-white/8", [set("role", "list")], rows)
-            },
-        ]),
+/// The changing numbers of a raw download do not call for drawing the lists either.
+fn App.raw_progress(a: App, job: core.Job) -> bool needs { Page } {
+    let i = a.jobs.all.find_index({ j => j.id == job.id }) ?? return false
+    let old = a.jobs.all[i]
+    if old.status != job.status || old.name != job.name || old.waiting_for != job.waiting_for ||
+        old.place != job.place || old.added_at != job.added_at || old.file_errors != job.file_errors { return false }
+    let id = job.id.hex()
+    let line = web.js.find("#facts-$id")
+    if !line.exists() { return false }
+    let facts = job_facts(job)
+    if line.get("textContent").to_text() != facts { line.get("firstChild").set_text("data", facts) }
+    let bar = web.js.find("#bar-$id")
+    let done = if job.status is .Done { .. } { 1.0 } else { std.f64.min(1.0, share(job.progress) ?? 0.0) }
+    bar.set_attribute("aria-valuenow", web.text.number(std.f64.floor(done * 100.0)))
+    let _ = bar.get("firstChild").get("style").call("setProperty", [web.js.text("--filled"), web.js.text(percentage(done * 100.0))])
+    true
+}
+
+fn other_downloads(a: App) -> web.dom.Node needs { Page } {
+    let rows = [download_part(a, i) for i in 0..a.jobs.all.len() if !a.queue.owns(a.jobs.all[i].id)]
+    if !a.queue.loaded || rows.is_empty() && a.downloads.problem.is_none() && a.downloads.notice.is_none() { return none() }
+    box("section", "other-downloads", [
+        say("h2", "", "Other downloads"),
+        say("p", "text-sm text-pencil", "Removing a play deletes it. A download in your own folder asks first."),
+        match a.downloads.problem { .Some(error) => complaint(error, "text-sm text-pretty text-error"), .None => none() },
+        match a.downloads.notice { .Some(said) => el("p", "text-sm text-pretty text-pencil", [set("role", "status")], [txt(said)]), .None => none() },
+        el("ul", "divide-y divide-white/8", [set("role", "list")], rows),
     ])
 }
 

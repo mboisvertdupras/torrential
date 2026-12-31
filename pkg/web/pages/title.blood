@@ -20,6 +20,7 @@ pub enum TitleMsg {
 }
 
 pub struct TitleView {
+    menu: bool = false
     listed: str = ""
     open: bool = false
     season: Option<u64> = .None

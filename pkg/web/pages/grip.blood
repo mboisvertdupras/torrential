@@ -1,0 +1,107 @@
+/// Only translate the rows while a pointer holds the grip. Moving a node can lose pointer capture.
+namespace web
+
+@derive(Copy)
+struct Drag { pointer: f64, from: f64, height: f64, target: u64, turn: u64 }
+
+@derive(Copy)
+pub enum GripMsg { Key, Grab, Drag, Drop, Reveal }
+
+fn App.grip(mut a: App, m: GripMsg, ev: web.js.Val) needs { Page } {
+    a.quiet = true
+    if m is .Reveal {
+        if active() is .Some(f) && f.is(".handle") {
+            let _ = f.get("parentElement").call("scrollIntoView", [web.js.object([("block", web.js.text("nearest")), ("behavior", scrolling())])])
+        }
+        return
+    }
+    if m is .Drag | .Drop && a.downloads.drag.is_none() { return }
+    let grip = ev.get("currentTarget")
+    let row = grip.get("parentElement")
+    let rows = row.get("parentElement").get("children")
+    let count = rows.get_number("length").to_u64()
+    let at = row.get("dataset").get_number("index").to_u64()
+    let to = at
+    if m is .Key {
+        let key = ev.get("key").to_text()
+        if key != "ArrowDown" && key != "ArrowUp" { return }
+        swallow(ev)
+        if key == "ArrowDown" && at < count { to += 1 }
+        if key == "ArrowUp" && at > 1 { to -= 1 }
+    } else if m is .Grab {
+        if ev.get_number("button") != 0.0 || a.downloads.drag.is_some() { return }
+        let _ = grip.call("setPointerCapture", [ev.get("pointerId")])
+        row.set_attribute("data-held", "")
+        let bounds = rect(row)
+        a.downloads.drag = .Some(Drag {
+            pointer: ev.get_number("pointerId"), from: ev.get_number("clientY"), height: bounds.bottom - bounds.top,
+            target: at, turn: a.queue.turn,
+        })
+        return
+    } else {
+        let drag = a.downloads.drag ?? return
+        if ev.get_number("pointerId") != drag.pointer { return }
+        if m is .Drag {
+            let y = ev.get_number("clientY") - drag.from
+            let target = std.f64.min(count.to_f64(), std.f64.max(1.0, at.to_f64() + std.f64.round(y / drag.height))).to_u64()
+            if target != drag.target {
+                for i in 1..=count {
+                    if i == at { continue }
+                    let shift = if i < at && i >= target { drag.height } else if i > at && i <= target { -drag.height } else { 0.0 }
+                    rows.at(i - 1).get("style").set_text("transform", "translateY(${web.text.number(shift)}px)")
+                }
+                drag.target = target
+                a.downloads.drag = .Some(drag)
+            }
+            row.get("style").set_text("transform", "translateY(${web.text.number(y)}px)")
+            return
+        }
+        a.downloads.drag = .None
+        for i in 0..count { rows.at(i).get("style").set_text("transform", "") }
+        let _ = row.call("removeAttribute", [web.js.text("data-held")])
+        if ev.get("type").to_text() == "pointerup" { to = drag.target }
+        a.quiet = drag.turn == a.queue.turn
+    }
+    if to != at {
+        let id = row.get("dataset").get("title").to_text()
+        let target = rows.at(to - 1).get("dataset").get("title").to_text()
+        // The engine counts failed-only titles too. Find the actual index of our neighbour.
+        if a.queue.shown.titles.find_index({ t => t.title.id.text() == target }) is .Some(index) {
+            a.quiet = false
+            a.edit_queue(.Move { id, to: index })
+            if m is .Key { a.then(.Queue(.Grip(.Reveal))) }
+        }
+    }
+    a.queue_read()
+}
+
+/// A keyed row can lose focus even when the browser merely moved it. If it really went away,
+/// prefer the same button in the next row, then the previous row, then the current download.
+@derive(Copy)
+struct QueueFocus { control: web.js.Val, next: web.js.Val, previous: web.js.Val }
+
+fn queue_focus() -> Option<QueueFocus> needs { Page } {
+    let f = active() ?? return .None
+    let row = f.call("closest", [web.js.text(".downloads [data-title], .q-toast, .get-menu")])
+    if !row.exists() { return .None }
+    .Some(QueueFocus { control: f, next: row.get("nextElementSibling"), previous: row.get("previousElementSibling") })
+}
+
+fn QueueFocus.restore(place: QueueFocus) needs { Page } {
+    if place.control.is("[role=menuitem]") {
+        let choice = web.js.find(".get-menu button:not(:disabled)")
+        focus_still(if choice.exists() { choice } else { web.js.find(".get-wrap .get") })
+        return
+    }
+    if place.control.get("isConnected").truthy() { focus_still(place.control); return }
+    let selector = if place.control.is(".first") { ".first" } else if place.control.is(".handle") { ".handle" }
+        else if place.control.is("a") { "a" } else { "button:last-child" }
+    for row in [place.next, place.previous] {
+        if !row.exists() || !row.get("isConnected").truthy() { continue }
+        let same = row.call("querySelector", [web.js.text(selector)])
+        if same.exists() { focus_still(same); return }
+        if first_in(row) is .Some(f) { focus_still(f); return }
+    }
+    let play = web.js.find(".now-card .main")
+    focus_still(if play.exists() { play } else { web.js.find("#nav-dl") })
+}

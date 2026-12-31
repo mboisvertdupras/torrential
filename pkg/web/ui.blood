@@ -117,7 +117,7 @@ pub fn hint_of(error: web.api.Error, classes: [u8]) -> web.dom.Node needs { Page
 
 /// The top of every page but the player's.
 pub fn header(a: App) -> web.dom.Node needs { Page } {
-    let active = a.jobs.all.count { j => is_active(j) }
+    let active = a.queue.remaining + a.jobs.all.count { j => is_active(j) && !a.queue.owns(j.id) }
     let says = if a.jobs.link == Link.Lost {
         let words: Vec<web.dom.Node> = if a.local {
             [txt("The engine is not running. Start it with "), say("code", "font-mono", "torrential web"), txt(".")]
@@ -132,7 +132,7 @@ pub fn header(a: App) -> web.dom.Node needs { Page } {
         link("/", "wordmark", [], [txt("torrential")]),
         el("nav", "", [set("aria-label", "Main")], [
             link("/", "", [set("id", "nav-home"), set_if(a.route is .Home { .. }, "aria-current", "page")], [txt("Home")]),
-            link("/downloads", "", [set("id", "nav-dl"), set_if(a.route is .Downloads, "aria-current", "page")], [
+            link("/downloads", "", [set("id", "nav-dl"), set_if(a.route is .Downloads, "aria-current", "page"), set_if(a.queue.shown.status is .WaitingSpace { .. }, "data-full", "")], [
                 txt("Downloads"),
                 if active > 0 { say("b", "", web.text.whole(active)) } else { none() },
             ]),
