@@ -86,6 +86,25 @@ fn App.sources_panel(a: App) -> Vec<web.dom.Node> needs { Page } {
     kids
 }
 
+/// Keep the full release name: two sources can have the same quality, language and size.
+fn player_choice(r: core.Release, playing: bool) -> web.dom.Node needs { Page } {
+    let q = r.quality()
+    let facts = web.text.joined([
+        if playing { .Some("Playing") } else { .None },
+        if r.flags.contains(.Cam) { .Some("Cam") } else { .None },
+        match q.codec { .Some(c) => .Some(codec_name(c)), .None => .None },
+        match r.size { .Some(n) => .Some(web.format.bytes(n.to_f64())), .None => .None },
+        web.release.spoken_in(r.spoken),
+    ], " · ")
+    div("p-choice", [
+        say("b", "", if q.resolution.is_some() { quality_label(r) } else { "Video" }),
+        if r.seeders is .Some(n) { say("em", "", web.format.count(n.to_u64(), "seeder")) } else { none() },
+        say("span", "", facts),
+        el("span", "truncate text-pencil", [set("title", r.name)], [txt(r.name)]),
+        if r.failed is .Some(skip) { say("span", "text-error", web.words.skipped(skip)) } else { none() },
+    ])
+}
+
 /// Playback details for the curious, behind `I`.
 fn App.stats_view(a: App) -> web.dom.Node needs { Page } {
     if !a.stage.stats { return none() }

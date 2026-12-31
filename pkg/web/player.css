@@ -49,10 +49,10 @@ body:has(> #player:not([data-on])) #root { min-height: var(--return-height, 0); 
   linear-gradient(to bottom, rgb(20 18 15 / .55), transparent 130px); }
 [data-on][data-cover] .p-cover { opacity: 1; visibility: visible; transition: opacity 400ms ease, visibility 0s; }
 .p-name { position: absolute; left: var(--edge); bottom: var(--base); }
-.p-name .logo { max-width: min(440px, 76vw); max-height: clamp(80px, 19svh, 190px); width: var(--name); height: var(--tall); max-width: var(--name, min(440px, 76vw)); max-height: var(--tall, clamp(80px, 19svh, 190px)); }
+.p-name .logo { width: var(--name); height: var(--tall); max-width: var(--name, min(440px, 76vw)); max-height: var(--tall, clamp(80px, 19svh, 190px)); }
 .p-say { position: absolute; left: var(--edge); right: var(--edge); top: calc(100% - var(--base)); max-width: 600px; padding-top: 22px; }
 [data-on]:not([data-cover]) .p-cover { pointer-events: none; }
-.p-say { padding-bottom: 20px; }
+.p-say { padding-bottom: 20px; overflow-wrap: anywhere; }
 .p-say .actions { flex-wrap: wrap; }
 .p-say .actions > * { transition-property: transform; }
 .p-name { right: var(--edge); }
@@ -154,7 +154,7 @@ body:has(> #player:not([data-on])) #root { min-height: var(--return-height, 0); 
 .p-next { right: var(--side); display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 20px; background: rgb(20 18 15 / .92); }
 .p-next img { width: 112px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 11px; }
 .p-next > div { max-width: 230px; padding: 0 8px 0 6px; font-size: 13px; }
-.p-next b { display: block; color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.3; }
+.p-next b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.3; }
 .p-next .main { display: inline-flex; align-items: center; gap: 7px; padding: 0 18px 0 14px !important; }
 .p-next .p-b { width: 44px; height: 44px; }
 
@@ -188,6 +188,12 @@ body:has(> #player:not([data-on])) #root { min-height: var(--return-height, 0); 
 .p-sheet h3 { margin: 24px 0 8px; padding: 0 16px; color: var(--pencil); font-size: 14px; font-weight: 560; }
 .p-sheet header + h3 { margin-top: 14px; }
 .p-sheet .sheet > p { margin-bottom: 12px; }
+.p-sheet [aria-label="Sources"] button { padding: 12px 16px; border-radius: 14px; }
+.p-choice { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; font-size: 16px; }
+.sheet .p-choice em { grid-row: 1; }
+.p-choice span { grid-column: 1 / -1; font-size: 14px; overflow-wrap: anywhere; }
+.p-tvs button { min-width: 44px; min-height: 44px; }
+.p-sheet .sheet > button, .p-sheet details > button { overflow-wrap: anywhere; }
 .p-sheet summary { padding: 11px 16px; min-height: 48px; border-radius: 14px; font-weight: 560; cursor: pointer; }
 .p-sheet :focus-visible { outline-offset: -3px; border-radius: 14px; }
 .p-chips { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 4px 16px; font-variant-numeric: tabular-nums; }
@@ -211,21 +217,26 @@ body:has(> #player:not([data-on])) #root { min-height: var(--return-height, 0); 
   .p-sheet .sheet > button:hover, .p-sheet details > button:hover, .p-sheet summary:hover, .p-chips button:not([aria-pressed=true]):hover { background: rgb(240 233 220 / .16); }
 }
 
-@media (min-width: 900px) { .p-subs p { transition: transform 300ms var(--ease-drawer); } [data-sheet] .p-subs p { transform: translateX(-210px); } }
+@media (min-width: 701px) {
+  .p-subs p { transition: transform 300ms var(--ease-drawer); }
+  [data-sheet] .p-subs p { transform: translateX(-210px); }
+  [data-tv][data-sheet] .p-subs p { transform: translateX(-270px); }
+}
 
 /* Fingers: play and the skips move to the middle, where thumbs find them */
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 700px) {
   .p-line { height: 48px; } .p-rail { top: 21px; transform: none; } .p-knob i { top: 16px; transform: none; opacity: 1; }
   #player:not([data-tv]) .p-move { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); gap: clamp(28px, 9vw, 64px); margin: 0; }
   #player:not([data-tv]) .p-move .p-b { width: 60px; height: 60px; } #player:not([data-tv]) .p-move .p-play { width: 76px; height: 76px; }
   #player:not([data-tv]) .p-move .p-b svg { width: 34px; height: 34px; }
-  #player:not([data-tv]) .p-vol { display: none; }
   /* A sheet would cut through them. */
   .p-move { transition: opacity 160ms ease; } [data-sheet]:not([data-tv]) .p-move { opacity: 0; pointer-events: none; }
   /* The middle has no shade of its own, so the whole picture dims a little. */
   [data-show]:not([data-cover], [data-tv]) .p-dim { opacity: .38; }
   .p-dim { transition-duration: 200ms; }
 }
+@media (pointer: coarse) { #player:not([data-tv]) .p-vol { display: none; } }
+@media (max-width: 810px) { .p-vol input { display: none; } }
 @media (max-width: 700px) {
   #player { --base: 300px; }
   .p-time { gap: 10px; font-size: 13px; } .p-time > :not(.p-line) { min-width: 48px; }
@@ -244,7 +255,8 @@ body:has(> #player:not([data-on])) #root { min-height: var(--return-height, 0); 
 @media (max-height: 480px) {
   #player { --base: 262px; } .p-say { max-width: 720px; }
   .p-name .logo { max-height: var(--tall, 74px); }
-  [data-message] .p-subs { transform: translateY(min(0px, calc(var(--lift) * 1vh - 206px))); }
+  #player[data-message] .p-subs { transform: translateY(min(0px, calc(var(--lift) * 1vh - 206px))); }
+  #player[data-message][data-show] .p-subs { transform: translateY(min(0px, calc(var(--lift) * 1vh - 50vh - 42px))); }
   .p-top { padding-top: max(8px, env(safe-area-inset-top)); } .p-bottom { padding-top: 60px; padding-bottom: max(4px, env(safe-area-inset-bottom)); }
   .p-note, .p-next { bottom: 104px; } [data-show] .p-subs { transform: translateY(min(0px, calc(var(--lift) * 1vh - 100px))); }
   .p-say { padding-top: 12px; } .p-steps { margin: 10px 0 8px; } .p-tried { margin-top: 6px; } .p-say .actions { margin-top: 12px; }
