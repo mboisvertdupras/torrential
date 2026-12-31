@@ -9,7 +9,10 @@ struct Runner {
     advancing: Option<u64> = .None
     retry: u64 = 0
     delay: u64 = 0
+    stalled: bool = false
+    /// Consecutive items without data. Unlike the delay for one unreachable index, the round spans changes of head.
     failures: Vec<core.VideoRef> = []
+    round: u64 = 0
     due: Option<i64> = .None
     space: Option<core.QueueSpace> = .None
     cards: std.BTreeMap<core.TorrentId, core.TitleCard> = std.BTreeMap.new()
@@ -32,6 +35,7 @@ fn Owner.interrupt(mut o: Owner) {
 
 fn Owner.queue_status(o: Owner) -> core.QueueStatus {
     if o.line.settings.paused { return .Paused }
+    if o.line.settings.head.is_none() && o.runner.retry_after().is_some() { return .WaitingNetwork { interface: o.waiting_for.clone() } }
     let video = o.line.settings.head.clone() ?? return .Idle
     if o.line.settings.full is .Some(f) {
         let free = match o.runner.space { .Some(s) => s.free, .None => 0 }
@@ -89,11 +93,12 @@ fn Owner.commit_queue(mut o: Owner, move next: Lineup) needs { Owning } fails { 
         o.runner.job = job
         o.runner.advancing = .None
     }
-    if changed || paused {
+    if changed { o.runner.stalled = false }
+    if changed || paused && o.line.settings.head.is_some() {
         o.runner.retry = 0
         o.runner.delay = 0
-        o.interrupt()
     }
+    if changed || paused { o.interrupt() }
     if stop is .Some(id) { o.pause([id], .None) }
     o.queue_news()
 }
@@ -168,6 +173,12 @@ fn Owner.edit_queue(mut o: Owner, edit: QueueEdit) -> core.QueueReply needs { Ow
         if edit is .Remove { .. } { o.pin_removals(mut next)? }
         if next.settings != o.line.settings || next.batches != o.line.batches {
             o.commit_queue(move next)?
+            if edit is .Remove { .. } | .Retry(_) {
+                o.runner.failures = [v.clone() for v in o.runner.failures if o.line.place(v) is .Some(p)
+                    && o.line.batches[p.0].items[p.1].removed.is_none() && o.line.batches[p.0].items[p.1].error.is_some()]
+                if edit is .Retry(_) { o.runner.round = 0 }
+            }
+            if edit is .Move { .. } && o.line.settings.head.is_none() { o.runner.retry = std.sys.Clock.now() }
             o.wake_queue()
         }
     }

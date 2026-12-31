@@ -291,11 +291,15 @@ test "queue: unreachable indexes wait, not a failed film or repeated searches" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         let offline = daemon.fake.Source { name: "knaben", after_ms: 0, failure: .Some(.Timeout) }
         searching(daemon.fake.Search.scripted([], [offline], std.BTreeMap.new()), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
-            rigged(0, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+            rigged(0, { root, swarm => serve(root, Setting { retry_second: 60 * MS }, swarm, Exposure {}, { _, ctx => went(try {
                 let _ = ctx.edit("add", NIGHT)?
-                let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } })?
-                nap(200)
-                expect(s.with { x => x.searches() } == 1)
+                let at = std.sys.Clock.now()
+                for n in 1..4u64 {
+                    let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } && s.with({ x => x.searches() }) == n })?
+                    let now = std.sys.Clock.now()
+                    if n > 1 { expect(now - at >= (n - 1) * 300 * MS - 50 * MS) }
+                    at = now
+                }
             }) })? })?
         } })?
     }
@@ -415,15 +419,59 @@ test "queue: a blocked subtitle does not hold up a whole video" {
     }
 }
 
-test "queue: two items in a row get no data, so both wait for the network and try again" {
+test "queue: two dead titles never hold up a working film behind them" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        let remake = made(0xa5, "Night.of.the.Living.Dead.1990.1080p.BluRay.x264", [("Night.1990.mp4", 700 * MI)])
+        let film = quick_and_dead()[0]
+        let releases = [listing_of(t, "knaben", .Some(30)) for t in [single(), remake, film.clone()]]
+        searching(at_once(releases, ["knaben"]), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(10 * GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+                swarm.publish(film)
+                let _ = ctx.edit("pause", "{\"paused\":true}")?
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.edit("add", "{\"title\":\"tt0100258\"}")?
+                let _ = ctx.edit("add", NIGHT)?
+                let _ = ctx.edit("pause", "{\"paused\":false}")?
+                let q = ctx.ready(1)?
+                expect(q.status is .Idle && q.ready[0].title.id.text() == "tt0063350")
+                expect(q.titles.len() == 2 && q.titles.all({ b => b.items[0].state is .Failed && b.items[0].error.is_some() }))
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: with nothing left to try, two dead episodes keep their errors until the automatic retry" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
-            rigged(GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+            rigged(GI, { root, swarm => serve(root, Setting { retry_second: 5 * MS }, swarm, Exposure {}, { _, ctx => went(try {
                 let _ = ctx.edit("add", ONE)?
                 let _ = ctx.edit("add", TWO)?
                 let q = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } })?
-                expect(q.titles[0].items.len() == 2 && q.titles[0].items.all({ i => i.error.is_none() }))
+                expect(q.titles[0].items.len() == 2 && q.titles[0].items.all({ i => i.state is .Failed && i.error.is_some() }))
                 swarm.publish(small_pack())
+                let _ = ctx.ready(2)?
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: three longer waits for dead episodes, then only a retry by hand starts them again" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(GI, { root, swarm => serve(root, Setting { retry_second: MS }, swarm, Exposure {}, { _, ctx => went(try {
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.edit("add", TWO)?
+                for n in 1..4u64 {
+                    let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } && s.with({ x => x.searches() }) == 2 * n })?
+                    let at = std.sys.Clock.now()
+                    let _ = ctx.until_queue({ _ => s.with({ x => x.searches() }) > 2 * n })?
+                    let waits: [u64; 3] = [60, 300, 1800]
+                    expect(std.sys.Clock.now() - at >= (waits[n - 1] - 40) * MS)
+                }
+                let q = ctx.until_queue({ q => q.status is .Idle })?
+                expect(s.with({ x => x.searches() }) == 8 && q.titles[0].items.all({ i => i.state is .Failed && i.error.is_some() }))
+                swarm.publish(small_pack())
+                let _ = ctx.edit("retry", SHOW)?
                 let _ = ctx.ready(2)?
             }) })? })?
         } })?

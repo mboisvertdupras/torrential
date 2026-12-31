@@ -70,9 +70,10 @@ fn find_queued(ctx: Ctx, ask: daemon.titles.PlayTitle, seen: u64) -> Sample need
 
 fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fails { core.Error } {
     if o.stop.on { fail stopping() }
-    if o.line.settings.paused || o.line.settings.head.is_none() { return .Sleep(.None) }
+    if o.line.settings.paused { return .Sleep(.None) }
     let now = std.sys.Clock.now()
     if o.waiting_for.is_some() { o.runner.advancing = .None; return .Sleep(.None) }
+    if o.line.settings.head.is_none() { return o.retry_failures(now)? }
     if now < o.runner.retry { return .Sleep(.Some(o.runner.retry - now)) }
     if o.runner.retry != 0 { o.runner.retry = 0; o.commit_queue(o.line.clone())? }
     if sample is .Failed { turn, error, no_data } && turn == o.runner.turn && o.runner.job.is_none() {
@@ -165,33 +166,40 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
 }
 
 fn Owner.back_off(mut o: Owner) needs { Owning } fails { core.Error } {
-    o.runner.delay = std.num.clamp<u64>(2 * o.runner.delay, 5 * SECOND, 300 * SECOND)
+    o.runner.delay = std.num.clamp<u64>(2 * o.runner.delay, 5 * o.config.retry_second, 300 * o.config.retry_second)
     o.runner.retry = std.sys.Clock.now() + o.runner.delay
     o.commit_queue(o.line.clone())?
 }
 
+/// In seconds. A run of empty swarms may be a network outage, but only after every waiting video has had its turn.
+fn Runner.retry_after(r: Runner) -> Option<u64> {
+    if r.failures.len() < 2 { return .None }
+    match r.round { 0 => .Some(60), 1 => .Some(300), 2 => .Some(1800), _ => .None }
+}
+
+fn Owner.retry_failures(mut o: Owner, now: u64) -> NextItem needs { Owning } fails { core.Error } {
+    let after = o.runner.retry_after() ?? return .Sleep(.None)
+    if o.runner.retry == 0 { o.runner.retry = now + after * o.config.retry_second }
+    if now < o.runner.retry { return .Sleep(.Some(o.runner.retry - now)) }
+    let next = o.line.clone()
+    for video in o.runner.failures {
+        if next.place(video) is .Some(p) { next.batches[p.0].items[p.1].retry() }
+    }
+    o.commit_queue(move next)?
+    o.runner.failures = []
+    o.runner.round += 1
+    .Sleep(.Some(0))
+}
+
 fn Owner.failed_item(mut o: Owner, error: core.Error, no_data: bool) needs { Owning } fails { core.Error } {
     let next = o.line.clone()
-    let video = next.settings.head ?? return
+    let video = next.settings.head.clone() ?? return
     let (i, j) = next.place(video) ?? return
-    if no_data || !next.batches[i].items[j].rejected.is_empty() { o.runner.failures.push(video.clone()) } else { o.runner.failures = [] }
-    if o.runner.failures.len() >= 2 {
-        // Several dead swarms in a row may mean this machine lost its network, not that a whole series is dead.
-        for failed in o.runner.failures {
-            if next.place(failed) is .Some(p) {
-                next.batches[p.0].items[p.1].error = .None
-                next.batches[p.0].items[p.1].rejected = []
-                next.batches[p.0].items[p.1].replaced = false
-            }
-        }
-        next.settings.head = .None
-        o.runner.failures = []
-        o.commit_queue(move next)?
-        o.back_off()?
-    } else {
-        next.batches[i].items[j].error = .Some(error.clone())
-        o.commit_queue(move next)?
-    }
+    next.batches[i].items[j].error = .Some(error.clone())
+    let dry = no_data || o.runner.stalled
+    o.commit_queue(move next)?
+    if dry { o.runner.failures.push(video) }
+    else { o.runner.failures = []; o.runner.round = 0 }
 }
 
 fn Owner.reject(mut o: Owner, q: Queued, d: CopyOf, error: core.Error) needs { Owning } fails { core.Error } {
@@ -209,7 +217,8 @@ fn Owner.reject(mut o: Owner, q: Queued, d: CopyOf, error: core.Error) needs { O
     if left.made { o.capture(mut left)? } else { left.pins = [] }
     next.settings.cleanup.push(left)
     o.commit_queue(move next)?
-    if q.replaced && !q.trial { o.failed_item(error, true)? }
+    if error.code == core.ErrorCode.NoSource { o.runner.stalled = true }
+    if q.replaced && !q.trial { o.failed_item(error, false)? }
 }
 
 fn Owner.finished_item(mut o: Owner, d: CopyOf) needs { Owning } fails { core.Error } {
@@ -224,8 +233,9 @@ fn Owner.finished_item(mut o: Owner, d: CopyOf) needs { Owning } fails { core.Er
     next.batches[i].items[j].finished = .Some(wall_ms())
     next.batches[i].items[j].trial = false
     next.batches[i].items[j].held = false
-    o.runner.failures = []
     o.commit_queue(move next)?
+    o.runner.failures = []
+    o.runner.round = 0
 }
 
 fn Owner.full(mut o: Owner, e: core.Error) needs { Owning } fails { core.Error } {

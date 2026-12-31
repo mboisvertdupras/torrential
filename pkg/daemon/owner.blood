@@ -17,6 +17,8 @@ pub struct OwnerConfig {
     /// between.
     pub deletion_pause: u64 = 0
     pub undo_ms: i64 = 10_000
+    /// A second on the queue's retry clock. Tests run the waits in miniature.
+    pub retry_second: u64 = SECOND
 }
 
 /// Reads `.torrent` files.

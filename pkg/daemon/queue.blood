@@ -61,6 +61,10 @@ struct Undo { token: str, until: i64 }
 
 fn Queued.waiting(q: Queued) -> bool { q.removed.is_none() && q.finished.is_none() && q.error.is_none() }
 
+fn Queued.retry(mut q: Queued) {
+    if q.removed.is_none() && q.error.is_some() { q.error = .None; q.rejected = []; q.replaced = false }
+}
+
 fn Queued.job(q: Queued) -> Option<core.TorrentId> { match q.download { .Some(d) => .Some(d.id), .None => .None } }
 
 fn Batch.listed(b: Batch) -> bool { b.items.any({ q => q.removed.is_none() && q.finished.is_none() }) }
@@ -218,9 +222,7 @@ fn Lineup.edit(mut l: Lineup, edit: QueueEdit, now: i64, undo_ms: i64, mut reply
         },
         .Retry(title) => {
             let i = l.at(title) ?? fail core.Error.new(.NotFound, "that title is not in the queue")
-            for q in mut l.batches[i].items {
-                if q.removed.is_none() && q.error.is_some() { q.error = .None; q.rejected = []; q.replaced = false }
-            }
+            for q in mut l.batches[i].items { q.retry() }
         },
         .Remove { title, videos, ready } => {
             if title.is_some() == !videos.is_empty() { fail core.Error.new(.Usage, "give a title or a list of videos") }
