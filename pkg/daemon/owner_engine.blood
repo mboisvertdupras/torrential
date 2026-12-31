@@ -551,6 +551,7 @@ fn Owner.checked(mut o: Owner, id: core.TorrentId, damaged: u32, verified: u64, 
     o.jobs[i].record.piece_map = piece_map
     o.jobs[i].stats.piece_map = piece_map
     o.jobs[i].record.files_verified = .Some(files.clone())
+    if o.jobs[i].wanted() is .Some(wanted) { o.reconsider(id, wanted, .Some(files.clone())) }
     o.order(.SaveResume(id))
     let name = short(id)
     match o.jobs[i].record.intent.clone() {

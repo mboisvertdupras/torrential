@@ -17,6 +17,8 @@ pub struct OwnerConfig {
     /// between.
     pub deletion_pause: u64 = 0
     pub undo_ms: i64 = 10_000
+    /// A second on the queue's retry clock. Tests run the waits in miniature.
+    pub retry_second: u64 = SECOND
 }
 
 /// Reads `.torrent` files.
@@ -347,8 +349,10 @@ fn Owner.obey(mut o: Owner, move command: Command) needs { host.FolderCalls, Own
         .Cached { id, reply } => { let _ = reply.send(try o.cached(id)) },
         .Status { refs, reply } => { let _ = reply.send(try o.status(refs)) },
         .WaitingFor { reply } => { let _ = reply.send(.Ok(o.waiting_for.clone())) },
-        .Pause { refs, reply } => match (try o.resolve_jobs(refs, "pause")) {
+        .Pause { refs, replacing, reply } => match (try o.resolve_jobs(refs, "pause")) {
             .Ok(ids) => {
+                // A player's old source can still be the one the queue is keeping.
+                if replacing { ids.retain({ id => !o.queue_job(id) }) }
                 if !refs.is_empty() { o.adopt(ids) }
                 o.pause(ids, .Some(move reply))
                 o.raw_pause(ids, true)
@@ -648,12 +652,12 @@ fn Owner.space(mut o: Owner, dir: str) -> Option<Space> needs { std.sys.Clock } 
 fn Owner.get_by_hand(mut o: Owner, get: GetCommand) -> core.GetReply needs { host.FolderCalls, Owning } fails { core.Error } {
     let request = get.clone()
     let files: Vec<u32> = []
-    // A new selection by hand is not a request to drop the videos still in the queue or ready to play.
+    // Keep the files still downloading for the queue, but let get deselect a finished video.
     if !get.files.is_empty() && !o.line.batches.is_empty() && o.existing(get.source) is .Some(id) && o.at(id) is .Some(i) && o.jobs[i].metainfo is .Some(m) {
         let asked = daemon.layout.wanted(m, .Patterns(get.files.clone()))?
         for n in 0..asked.len() {
             if asked[n] { files.push(n.to_u32()) }
-            else if o.line.needs_file(id, n.to_u32()) { request.files.push(daemon.glob.escape(core.text.sanitize(m.files[n].path))) }
+            else if o.line.needs_file(id, n.to_u32(), true) { request.files.push(daemon.glob.escape(core.text.sanitize(m.files[n].path))) }
         }
     }
     let reply = o.get(request, .None, .Folder)?
@@ -747,7 +751,8 @@ fn Owner.get_existing(mut o: Owner, id: core.TorrentId, get: GetCommand, asked: 
     }
     let i = o.index(id)
     let too_large = match o.jobs[i].record.intent { .Failed { error } => error.code == core.ErrorCode.TooLarge, _ => false }
-    let recheck = o.jobs[i].record.intent is .Done { .. } && o.jobs[i].verify.is_none() && o.lost_files(i)?
+    let missing = if o.jobs[i].record.intent is .Done { .. } && o.jobs[i].verify.is_none() { o.lost_files(i)? } else { [] }
+    let recheck = !missing.is_empty()
     let unchanged = asked is .All || asked == o.jobs[i].record.selection
     if unchanged && cap == o.jobs[i].record.cap && !too_large && !recheck {
         let plan = o.current_plan(i)
@@ -798,6 +803,12 @@ fn Owner.get_existing(mut o: Owner, id: core.TorrentId, get: GetCommand, asked: 
         o.jobs[i].stats.piece_map = .None
     }
     if reopen { o.jobs[i].record.intent = .Running }
+    if recheck || previous.is_some() {
+        // Discarding the pack's resume map says nothing about the other episodes we finished.
+        let kept = plan.wanted.clone()
+        for n in missing { kept[n] = false }
+        o.reconsider(id, kept, .None)
+    }
     if previous.is_some() && o.jobs[i].observed.in_engine() { o.order(.Select { id, wanted: plan.wanted.clone() }) }
     o.schedule()
     o.publish(id)
@@ -807,12 +818,12 @@ fn Owner.get_existing(mut o: Owner, id: core.TorrentId, get: GetCommand, asked: 
     core.GetReply { outcome, job: o.view(id), plan: .Some(plan.public(cap)), previous_selection: previous }
 }
 
-/// Whether a selected file of the download at `i` is gone from disk or shorter than the torrent says.
-fn Owner.lost_files(mut o: Owner, i: u64) -> bool needs { std.sys.Clock } fails { core.Error } {
+/// Which selected files of the download at `i` are gone from disk or shorter than the torrent says.
+fn Owner.lost_files(mut o: Owner, i: u64) -> Vec<u64> needs { std.sys.Clock } fails { core.Error } {
     let dir = o.jobs[i].record.dir.clone()
     match o.jobs[i].chosen() {
-        .Some(chosen) => match o.reach.ask(dir, .Lost(chosen))? { .Yes(lost) => lost, _ => fail other_answer() },
-        .None => false,
+        .Some(chosen) => match o.reach.ask(dir, .Lost(chosen))? { .Lost(missing) => missing, _ => fail other_answer() },
+        .None => [],
     }
 }
 
@@ -837,9 +848,9 @@ fn Owner.play(mut o: Owner, p: PlayCommand) -> (core.Job, Metainfo) needs { host
     let count = m.files.len()
     for f in p.files { if f.to_u64() >= count { fail see_files(name, "$name has $count files, so it has no file $f") } }
     if p.files.is_empty() { fail see_files(name, "play needs at least one file") }
-    if p.queue.is_none() && at.is_some() {
+    if p.queue.is_none() && at is .Some(i) {
         o.touch(id, p.files, p.title.is_none() || p.finish == Finish.Keep)?
-        if o.line.complete(id, p.files[0]) {
+        if o.line.complete(id, p.files[0]) && o.present(i, p.files) {
             o.pressed_play(id, p.finish)?
             return (o.view(id), m)
         }
@@ -861,7 +872,7 @@ fn Owner.play(mut o: Owner, p: PlayCommand) -> (core.Job, Metainfo) needs { host
     let (dir, home): (Option<str>, Home) = if absent { o.destination(id, p.to)? } else { (.None, .Folder) }
     let made: Option<Linked> = if absent { match p.title { .Some(t) => .Some(Linked { link: t.link.clone(), played: false }), .None => .None } } else { .None }
     let get = GetCommand { source: p.source.clone(), dir: dir.clone(), files: patterns, setup_max_size: p.setup_max_size, queue: p.queue.is_some() }
-    if p.queue.is_some() { o.begin_trial(id, m, p, wanted)? }
+    if p.queue.is_some() { o.begin_trial(id, m, p, wanted, dir)? }
     let id = match (try o.start_play(id, m, get, made, home)) {
         .Ok(id) => id,
         .Err(e) => {
@@ -887,7 +898,8 @@ fn Owner.play(mut o: Owner, p: PlayCommand) -> (core.Job, Metainfo) needs { host
         if !whole && (p.queue.is_none() || o.line.settings.full.is_none()) { let _ = o.resume(.Some([id]))? }
     }
     else if p.files.any({ f => o.jobs[o.index(id)].blocked_by(f).is_some() }) { o.look_again(id) }
-    if p.queue.is_none() && p.title is .Some(t) { o.holds.test(id, t.hold, before) }
+    if p.queue.is_some() { o.holds.adopt(id) }
+    else if p.title is .Some(t) { o.holds.test(id, t.hold, before) }
     if p.queue.is_none() && p.card is .Some(card) && p.finish == Finish.Keep {
         o.runner.cards.insert(id, card.clone())
         o.collect_kept(id)

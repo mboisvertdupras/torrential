@@ -36,10 +36,17 @@ fn queue_order(root: str, swarm: daemon.fake.Swarm) needs { Served } fails { cor
     serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
         let _ = ctx.edit("add", TWO)?
         let _ = ctx.all_are(["downloading"])
+        let _ = ctx.edit("add", "{\"title\":\"tt9999901\",\"season\":1,\"episode\":3}")?
+        let out = ctx.edit("remove", "{\"videos\":[\"tt9999901:1:2\"]}")?
+        expect(ctx.undo(out)?.titles[0].items[0].state is .Active)
         let more = ctx.edit("add", SHOW)?
-        expect(more.added == .Some(3) && more.skipped == .Some(3))
+        expect(more.added == .Some(2) && more.skipped == .Some(4))
         let items = more.queue.titles[0].items
         expect(items[0].video.text() == "tt9999901:1:1" && items[1].state == core.QueueState.Active && items[0].estimate == 44 * 27_000_000)
+        let later = ctx.edit("remove", "{\"videos\":[\"tt9999901:1:3\"]}")?
+        expect(ctx.undo(later)?.titles[0].items[1].state is .Active)
+        let active = ctx.edit("remove", "{\"videos\":[\"tt9999901:1:2\"]}")?
+        expect(ctx.undo(active)?.titles[0].items[1].state is .Active)
         expect(ctx.edit("add", "{\"title\":\"tt9999901\",\"season\":0}")?.added == .Some(1))
         expect(ctx.edit("add", SEASON)?.added == .Some(0))
         let _ = ctx.edit("add", NIGHT)?
@@ -76,11 +83,15 @@ fn series(seeds: u32) -> daemon.fake.Search {
 test "queue: a healthy pack leads and supplies the season, the cap is per episode and Play needs no search" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         searching(series(20), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
-            rigged(30 * GI, { root, swarm =>
+            rigged(0, { root, swarm =>
                 swarm.publish(single())
                 swarm.publish(harbor_pack())
-                serve(root, Setting { preferences: core.Preferences { max_size: .Some(GI) } }, swarm, Exposure {}, { _, ctx => went(try {
+                serve(root, Setting { preferences: core.Preferences { max_size: .Some(GI) } }, swarm, Exposure {}, { r, ctx => went(try {
                     let _ = ctx.edit("add", SEASON)?
+                    let _ = ctx.all_are(["downloading"])
+                    let m = harbor_pack().metainfo()?
+                    for file in m.files { FakeDisk.file(daemon.layout.path(m, file, r.downloads()), file.size) }
+                    swarm.set_rate(30 * GI)
                     let q = ctx.ready(3)?
                     expect(q.titles.is_empty() && q.ready[0].items.all({ i => i.job == harbor_pack().info_hash.id() }))
                     expect(ctx.edit("add", SEASON)?.skipped == .Some(3))
@@ -106,6 +117,216 @@ fn write_one(r: Rig) needs { std.sys.Fs } {
     written(downloaded(r, "S01E01.srt"), 12)
 }
 
+test "queue: a new title job refuses partial and whole files left by rm" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            for size in [2048u64, 4096] {
+                rigged(0, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                    let t = small_pack()
+                    swarm.publish(t)
+                    ctx.hub.with { h => went(try { let _ = r.get(h, by_file(t), ["S01E01.mp4"])? }) }
+                    let _ = ctx.all_are(["downloading"])
+                    let file = downloaded(r, "S01E01.mp4")
+                    written(file, size)
+                    if size == 4096 { swarm.set_rate(GI); let _ = ctx.all_are(["done"]); swarm.set_rate(0) }
+                    let _ = ctx.remove([named(t)], false)?
+                    expect(exists(file))
+                    let _ = ctx.edit("add", ONE)?
+                    let _ = ctx.until_queue({ q => q.titles[0].items[0].state is .Failed })?
+                    let _ = ctx.edit("remove", SHOW)?
+                    settled()
+                    expect(ctx.jobs([])?.is_empty() && read(file) == "x".repeat(size))
+                }) })? })?
+            }
+        } })?
+    }
+}
+
+test "queue: a new job never owns an occupied destination even if the pack root looks free" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                swarm.publish(small_pack())
+                FakeDisk.file(downloaded(r, "S01E01.mp4"), 2048)
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.all_are(["downloading"])
+                write_one(r)
+                swarm.set_rate(1024)
+                let _ = ctx.until_queue({ q => q.titles[0].items[0].verified > 0 })?
+                let _ = ctx.edit("remove", SHOW)?
+                let _ = ctx.all_are([])
+                expect(exists("$root/trash/files/S01E01.mp4"))
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: a finished file overwritten in place at the same size goes to the Trash" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                swarm.publish(small_pack())
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.all_are(["downloading"])
+                write_one(r)
+                swarm.set_rate(1024)
+                let _ = ctx.until_queue({ q => q.titles[0].items[0].verified > 0 })?
+                swarm.set_rate(GI)
+                let _ = ctx.ready(1)?
+                let file = downloaded(r, "S01E01.mp4")
+                let before = try host.identity(file)
+                did(try write_flushed(file, "mine".repeat(1024)))
+                expect((try host.identity(file)) == before)
+                let _ = ctx.edit("delete", SHOW)?
+                let _ = ctx.all_are([])
+                expect(read("$root/trash/files/S01E01.mp4") == "mine".repeat(1024))
+                expect(!exists("$root/trash/files/S01E01.srt"))
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: playing a lost episode keeps the other episode ready and still ours to delete" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                let t = small_pack()
+                swarm.publish(t)
+                let _ = ctx.edit("add", TWO)?
+                let _ = ctx.all_are(["downloading"])
+                let second = downloaded(r, "S01E02.mp4")
+                written(second, 8192)
+                swarm.set_rate(1024)
+                let _ = ctx.until_queue({ q => q.titles[0].items[0].verified > 0 })?
+                swarm.set_rate(GI)
+                let _ = ctx.ready(1)?
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.ready(2)?
+                let _ = ctx.all_are(["done"])
+                swarm.set_rate(0)
+                let _ = ctx.start(PlayCommand { source: by_id(t), to: .Folder(.None), files: [0], setup_max_size: .None, finish: .Stream })?
+                let ready = ctx.queue(.Show)?.queue.ready
+                expect(ready.len() == 1 && ready[0].items.len() == 1 && ready[0].items[0].video.text() == "tt9999901:1:2")
+                expect(ctx.stream_file(t.info_hash.id(), 2)?.complete && !ctx.stream_file(t.info_hash.id(), 0)?.complete)
+                let _ = ctx.edit("delete", SHOW)?
+                let _ = ctx.hub.with { h => h.until("the second episode is gone", { _ => !exists(second) }) }
+                expect(!exists("$root/trash/files/S01E02.mp4"))
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: a file substituted for a partial download before Remove is not ours to delete" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                swarm.publish(small_pack())
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.all_are(["downloading"])
+                write_one(r)
+                swarm.set_rate(1024)
+                let _ = ctx.until_queue({ q => q.titles[0].items[0].verified > 0 })?
+                let file = downloaded(r, "S01E01.mp4")
+                written("$file.new", 4096)
+                move_to("$file.new", file)
+                let _ = ctx.edit("remove", SHOW)?
+                let _ = ctx.all_are([])
+                expect(exists(file) && !exists(downloaded(r, "S01E01.srt")))
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: removing a film that joined a running get leaves the get and its partial file alone" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(40 * MI, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { r, ctx => went(try {
+                let film = quick_and_dead()[0]
+                swarm.publish(film)
+                expect(end_of(ctx.steps_of(daemon.titles.PlayTitle { to: .Folder(.None), ..title_ask("tt0063350")? })).starts_with("playing"))
+                let m = film.metainfo()?
+                let file = daemon.layout.path(m, m.files[0], r.downloads())
+                written(file, 1024)
+                let _ = ctx.edit("add", NIGHT)?
+                let _ = ctx.until_queue({ q => q.titles[0].items[0].job == .Some(film.info_hash.id()) })?
+                let _ = ctx.edit("remove", NIGHT)?
+                settled()
+                let jobs = ctx.jobs([])?
+                expect(jobs.len() == 1 && jobs[0].status is .Downloading && exists(file))
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: a buffering play cannot give up a job the queue has adopted" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { r, ctx => went(try {
+                let film = quick_and_dead()[0]
+                let hold = ctx.here_for(r, film, "tt0063350")?
+                let _ = ctx.edit("add", NIGHT)?
+                let _ = ctx.until_queue({ q => q.titles[0].items[0].job == .Some(film.info_hash.id()) })?
+                ctx.hub.with { h => went(try h.give_up(hold)) }
+                settled()
+                let jobs = ctx.jobs([])?
+                expect(jobs.len() == 1 && jobs[0].status is .Downloading)
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: playing a lost get starts it again and repair never serves damaged pieces as whole" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(20 * GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { r, ctx => went(try {
+                let film = quick_and_dead()[0]
+                let id = film.info_hash.id()
+                swarm.publish(film)
+                expect(end_of(ctx.steps_of(daemon.titles.PlayTitle { to: .Folder(.None), ..title_ask("tt0063350")? })).starts_with("playing"))
+                let _ = ctx.ready(1)?
+                // The fake swarm, like a person who has deleted the file, leaves nothing on disk.
+                swarm.set_rate(0)
+                let _ = ctx.start(PlayCommand { source: by_id(film), to: .Folder(.None), files: [0], setup_max_size: .None, finish: .Stream })?
+                expect(!ctx.stream_file(id, 0)?.complete && ctx.queue(.Show)?.queue.ready.is_empty())
+                swarm.set_rate(20 * GI)
+                let _ = ctx.ready(1)?
+                swarm.set_rate(0)
+                ctx.hub.with { h => went(try { let _ = r.get(h, by_id(film), [])? }) }
+                expect(!ctx.stream_file(id, 0)?.complete && ctx.queue(.Show)?.queue.ready.is_empty())
+                swarm.set_rate(20 * GI)
+                let _ = ctx.ready(1)?
+                swarm.set_rate(0)
+                swarm.damage(id, 10)
+                ctx.hub.with { h => went(try { let _ = h.verify(id.hex(), true)? }) }
+                let _ = ctx.all_are(["downloading"])
+                expect(!ctx.stream_file(id, 0)?.complete && ctx.queue(.Show)?.queue.ready.is_empty())
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: removing E2 restores Done, Play can select it again and get can deselect ready E1" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(GI, { root, swarm => serve(root, Setting { undo_ms: 150 }, swarm, Exposure {}, { r, ctx => went(try {
+                swarm.publish(small_pack())
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.ready(1)?
+                write_one(r)
+                swarm.set_rate(0)
+                let _ = ctx.edit("add", TWO)?
+                let _ = ctx.all_are(["downloading"])
+                let _ = ctx.edit("remove", "{\"videos\":[\"tt9999901:1:2\"]}")?
+                expect(ctx.all_are(["done"])[0].selection == .Patterns(["S01E01.mp4", "S01E01.srt"]))
+                let _ = ctx.start(PlayCommand { source: by_id(small_pack()), to: .Folder(.None), files: [0, 2], setup_max_size: .None, finish: .Stream })?
+                let _ = ctx.stream_file(small_pack().info_hash.id(), 2)?
+                ctx.hub.with { h => went(try { let _ = r.get(h, by_id(small_pack()), ["S01E02.mp4"])? }) }
+                expect(ctx.jobs([])?[0].selection == .Patterns(["S01E02.mp4"]) && ctx.queue(.Show)?.queue.ready.is_empty())
+            }) })? })?
+        } })?
+    }
+}
+
 fn undo_after_restart(root: str, swarm: daemon.fake.Swarm) needs { Served } fails { core.Error } {
     swarm.publish(small_pack())
     let token = std.sync.Mutex.new<str>("")
@@ -114,13 +335,15 @@ fn undo_after_restart(root: str, swarm: daemon.fake.Swarm) needs { Served } fail
         let _ = ctx.edit("add", ONE)?
         let _ = ctx.all_are(["downloading"])
         write_one(r)
+        swarm.set_rate(1024)
+        let _ = ctx.until_queue({ q => q.titles[0].items[0].verified > 0 })?
         swarm.set_rate(GI)
         let _ = ctx.ready(1)?
         let reply = ctx.edit("delete", SHOW)?
         expect(reply.removed == .Some(1) && reply.queue.ready.is_empty())
         token.with { mut t => t = reply.undo ?? "" }
     }) })?
-    serve(root, Setting { undo_ms: 900 }, swarm, Exposure {}, { r, ctx => went(try {
+    serve(root, Setting { undo_ms: 1800 }, swarm, Exposure {}, { r, ctx => went(try {
         let t = token.with { mut t => t.clone() }
         expect(ctx.edit("undo", "{\"undo\":\"$t\"}")?.queue.ready.len() == 1)
         let file = downloaded(r, "S01E01.mp4")
@@ -131,6 +354,7 @@ fn undo_after_restart(root: str, swarm: daemon.fake.Swarm) needs { Served } fail
         expect(exists(downloaded(r, "S01E01.srt")))
     }) })?
     serve(root, Setting {}, swarm, Exposure {}, { r, ctx =>
+        expect(exists(downloaded(r, "S01E01.srt")))
         let _ = ctx.all_are([])
         let t = token.with { mut t => t.clone() }
         expect(posted(ctx, "/api/queue/undo", "{\"undo\":\"$t\"}").status == 404)
@@ -184,25 +408,35 @@ test "queue: delete episode one while two downloads, keep two and the parts, and
     }
 }
 
-fn failed_second(ctx: Ctx, s: std.sync.Shared<daemon.fake.Search>, swarm: daemon.fake.Swarm) needs { Served } fails { core.Error } {
+fn failed_second(r: Rig, ctx: Ctx, s: std.sync.Shared<daemon.fake.Search>, swarm: daemon.fake.Swarm) needs { Served } fails { core.Error } {
     swarm.publish(small_pack())
     let _ = ctx.edit("add", ONE)?
     let _ = ctx.ready(1)?
+    write_one(r)
     swarm.set_rate(0)
     let _ = ctx.edit("add", TWO)?
     let _ = ctx.all_are(["downloading"])
+    nap(1200)
     swarm.interface("test0", false)
     let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } })?
+    let before = s.with { x => x.searches() }
+    expect(!(ctx.jobs([])?[0].status is .Done { .. }))
+    expect(end_of(ctx.titled("tt9999901:1:1", .None, .None)?).starts_with("playing"))
+    expect(s.with { x => x.searches() } == before)
     nap(1100)
     expect(ctx.queue(.Show)?.queue.status is .WaitingNetwork { .. })
     swarm.interface("test0", true)
+    let _ = ctx.until_queue({ q => q.status is .Downloading { .. } })?
+    ctx.hub.with { h => h.queue.ring() }
+    nap(200)
+    expect(ctx.queue(.Show)?.queue.titles[0].items[0].job == .Some(small_pack().info_hash.id()))
     let _ = ctx.until_queue({ q => !q.titles.is_empty() && q.titles[0].items[0].state == core.QueueState.Failed })?
     expect(ctx.all_are(["done"])[0].selection == .Patterns(["S01E01.mp4", "S01E01.srt"]))
-    let before = s.with { x => x.searches() }
+    let after = s.with { x => x.searches() }
     swarm.interface("test0", false)
     let _ = ctx.until_queue({ _ => (ctx.waiting_for() ?? Option.None) == .Some("test0") })?
     expect(end_of(ctx.titled("tt9999901:1:1", .None, .None)?).starts_with("playing"))
-    expect(s.with { x => x.searches() } == before)
+    expect(s.with { x => x.searches() } == after)
     swarm.interface("test0", true)
     swarm.set_rate(GI)
     let _ = ctx.edit("retry", SHOW)?
@@ -212,12 +446,88 @@ fn failed_second(ctx: Ctx, s: std.sync.Shared<daemon.fake.Search>, swarm: daemon
 test "queue: an interface drop suspends a trial, a failed second episode leaves the first playable offline" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
-            rigged(GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try failed_second(ctx, s, swarm)) })? })?
+            rigged(GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { r, ctx => went(try failed_second(r, ctx, s, swarm)) })? })?
         } })?
     }
 }
 
 fn film_search() -> daemon.fake.Search { at_once([listing_of(t, "knaben", .Some(30)) for t in quick_and_dead()], ["knaben"]) }
+
+test "queue: after an update gives up the runner still starts a film" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(10 * GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+                swarm.publish(quick_and_dead()[0])
+                expect(ctx.hub.with { h => h.playing.try_shut() })
+                let _ = ctx.edit("add", NIGHT)?
+                nap(1500)
+                expect(ctx.queue(.Show)?.queue.status is .Finding { .. } && s.with({ x => x.searches() }) == 0)
+                ctx.hub.with { h => h.playing.reopen() }
+                let _ = ctx.ready(1)?
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: a stalled disk is reported once and cleanup resumes when it answers" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s), std.sys.Stdio.Capture } {
+            rigged(GI, { root, swarm => serve(root, Setting { undo_ms: 200 }, swarm, Exposure {}, { r, ctx => went(try {
+                swarm.publish(small_pack())
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.ready(1)?
+                write_one(r)
+                let _ = ctx.edit("delete", SHOW)?
+                FakeDisk.stall(r.downloads())
+                nap(2900)
+                FakeDisk.let_go(r.downloads())
+                let _ = ctx.all_are([])
+                let log = std.sys.Stdio.Capture.stderr_text() ?? ""
+                expect(log.split("cannot remove ").len() == 2 && !exists(downloaded(r, "S01E01.mp4")))
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: a deletion waiting for a stream lets another film download and be deleted" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        let releases = [listing_of(t, "knaben", .Some(30)) for t in [quick_and_dead()[0].clone(), small_pack()]]
+        searching(at_once(releases, ["knaben"]), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(10 * GI, { root, swarm => serve(root, Setting { undo_ms: 100 }, swarm, Exposure {}, { _, ctx => went(try {
+                swarm.publish(small_pack())
+                swarm.publish(quick_and_dead()[0])
+                let _ = ctx.edit("add", ONE)?
+                let id = ctx.ready(1)?.ready[0].items[0].job
+                let (_, lease) = ctx.stream(id, 0)?
+                let _ = ctx.edit("delete", SHOW)?
+                settled()
+                let _ = ctx.edit("add", NIGHT)?
+                expect(ctx.ready(1)?.ready[0].title.id.text() == "tt0063350")
+                let _ = ctx.edit("delete", NIGHT)?
+                let _ = ctx.hub.with { h => h.until("only the stream remains", { jobs => jobs.len() == 1 && jobs[0].id == id }) }
+                ctx.hub.with { h => h.end_lease(lease) }
+                let _ = ctx.all_are([])
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: a player's switch to another release does not pause the queue" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(40 * MI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+                let films = quick_and_dead()
+                for t in films { swarm.publish(t) }
+                let _ = ctx.edit("add", NIGHT)?
+                expect(ctx.all_are(["downloading"])[0].id == films[0].info_hash.id())
+                expect(end_of(ctx.titled("tt0063350", .Some(films[1].clone()), .Some(films[0].clone()))?).starts_with("playing"))
+                expect(!ctx.queue(.Show)?.queue.paused)
+                swarm.set_rate(20 * GI)
+                expect(ctx.ready(1)?.ready[0].items[0].job == films[0].info_hash.id())
+            }) })? })?
+        } })?
+    }
+}
 
 fn busy_slots(r: Rig, ctx: Ctx, swarm: daemon.fake.Swarm) needs { Served } fails { core.Error } {
     for t in quick_and_dead() { swarm.publish(t) }
@@ -242,7 +552,7 @@ fn busy_slots(r: Rig, ctx: Ctx, swarm: daemon.fake.Swarm) needs { Served } fails
     expect(q.titles[0].items[0].job == .Some(first))
     swarm.disconnect(first)
     let _ = ctx.until_queue({ q => !q.titles.is_empty() && q.titles[0].items[0].job == .Some(quick_and_dead()[1].info_hash.id()) })?
-    expect(!ctx.jobs([])?.any({ j => j.id == first }))
+    let _ = ctx.hub.with { h => h.until("the abandoned source is gone", { jobs => !jobs.any({ j => j.id == first }) }) }
     swarm.set_rate(10 * GI)
     expect(ctx.ready(1)?.ready[0].items[0].size == 3 * GI)
 }
@@ -271,6 +581,17 @@ fn waits_for_room(ctx: Ctx, swarm: daemon.fake.Swarm, s: std.sync.Shared<daemon.
     let _ = ctx.all_are(["paused"])
     FakeDisk.set_free(plenty().free)
     let _ = ctx.all_are(["downloading"])
+    ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.StorageError, "cannot write") }) }
+    let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } })?
+    expect(ctx.all_are(["downloading"])[0].id == id)
+    // A quota or a temporary write failure need not change the free-space reading at all.
+    for delay in [250u64, 500] {
+        let start = std.sys.Clock.now()
+        ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.DiskFull, "cannot write") }) }
+        let _ = ctx.until_queue({ q => q.status is .WaitingSpace { .. } })?
+        expect(ctx.all_are(["downloading"])[0].id == id)
+        expect(std.sys.Clock.now() - start >= delay * MS)
+    }
     FakeDisk.set_free(keep - 1)
     ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.DiskFull, "cannot write") }) }
     let _ = ctx.until_queue({ q => q.status is .WaitingSpace { .. } })?
@@ -282,7 +603,20 @@ fn waits_for_room(ctx: Ctx, swarm: daemon.fake.Swarm, s: std.sync.Shared<daemon.
 test "queue: admission, reserve and write errors wait for space without trying a worse release" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
-            rigged(0, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try waits_for_room(ctx, swarm, s)) })? })?
+            rigged(0, { root, swarm => serve(root, Setting { retry_second: 50 * MS }, swarm, Exposure {}, { _, ctx => went(try waits_for_room(ctx, swarm, s)) })? })?
+        } })?
+    }
+}
+
+test "queue: a kept film is its largest selected video, never the sample or an extra" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { r, ctx => went(try {
+                let t = made(0xbe, "Film", [("Sample/preview.mkv", 5000), ("extra.mp4", 100), ("film.mkv", 4096)])
+                let (play, _) = ctx.hub.with({ h => try r.command_for(h, t, .Some("tt0063350")) })?
+                let _ = ctx.start(PlayCommand { files: [0, 1, 2], finish: .Keep, ..play })?
+                expect(ctx.ready(1)?.ready[0].items[0].size == 4096)
+            }) })? })?
         } })?
     }
 }
@@ -290,12 +624,25 @@ test "queue: admission, reserve and write errors wait for space without trying a
 test "queue: unreachable indexes wait, not a failed film or repeated searches" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         let offline = daemon.fake.Source { name: "knaben", after_ms: 0, failure: .Some(.Timeout) }
-        searching(daemon.fake.Search.scripted([], [offline], std.BTreeMap.new()), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
-            rigged(0, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+        let film = quick_and_dead()[0]
+        searching(daemon.fake.Search.scripted([listing_of(film, "knaben", .Some(30))], [offline], std.BTreeMap.new()), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { retry_second: 60 * MS }, swarm, Exposure {}, { _, ctx => went(try {
+                swarm.publish(film)
                 let _ = ctx.edit("add", NIGHT)?
-                let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } })?
-                nap(200)
-                expect(s.with { x => x.searches() } == 1)
+                let at = std.sys.Clock.now()
+                for n in 1..4u64 {
+                    let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } && s.with({ x => x.searches() }) == n })?
+                    let now = std.sys.Clock.now()
+                    if n > 1 { expect(now - at >= (n - 1) * 300 * MS - 50 * MS) }
+                    at = now
+                }
+                s.with { x => x.recover() }
+                let id = ctx.all_are(["downloading"])[0].id
+                ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.StorageError, "cannot write") }) }
+                let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } || q.status is .Idle })?
+                expect(ctx.all_are(["downloading"])[0].id == id)
+                swarm.set_rate(GI)
+                let _ = ctx.ready(1)?
             }) })? })?
         } })?
     }
@@ -415,15 +762,65 @@ test "queue: a blocked subtitle does not hold up a whole video" {
     }
 }
 
-test "queue: two items in a row get no data, so both wait for the network and try again" {
+test "queue: two dead titles never hold up a working film behind them" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        let remake = made(0xa5, "Night.of.the.Living.Dead.1990.1080p.BluRay.x264", [("Night.1990.mp4", 700 * MI)])
+        let film = quick_and_dead()[0]
+        let releases = [listing_of(t, "knaben", .Some(30)) for t in [single(), remake, film.clone()]]
+        searching(at_once(releases, ["knaben"]), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(10 * GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+                swarm.publish(film)
+                let _ = ctx.edit("pause", "{\"paused\":true}")?
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.edit("add", "{\"title\":\"tt0100258\"}")?
+                let _ = ctx.edit("add", NIGHT)?
+                let _ = ctx.edit("pause", "{\"paused\":false}")?
+                let q = ctx.ready(1)?
+                expect(q.status is .Idle && q.ready[0].title.id.text() == "tt0063350")
+                expect(q.titles.len() == 2 && q.titles.all({ b => b.items[0].state is .Failed && b.items[0].error.is_some() }))
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: with nothing left to try, two dead episodes keep their errors until the automatic retry" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
-            rigged(GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
+            rigged(0, { root, swarm => serve(root, Setting { retry_second: 5 * MS }, swarm, Exposure {}, { r, ctx => went(try {
                 let _ = ctx.edit("add", ONE)?
                 let _ = ctx.edit("add", TWO)?
                 let q = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } })?
-                expect(q.titles[0].items.len() == 2 && q.titles[0].items.all({ i => i.error.is_none() }))
+                expect(q.titles[0].items.len() == 2 && q.titles[0].items.all({ i => i.state is .Failed && i.error.is_some() }))
                 swarm.publish(small_pack())
+                let _ = ctx.all_are(["downloading"])
+                write_one(r)
+                swarm.set_rate(GI)
+                let _ = ctx.ready(2)?
+            }) })? })?
+        } })?
+    }
+}
+
+test "queue: three longer waits for dead episodes, then only a retry by hand starts them again" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(small_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(0, { root, swarm => serve(root, Setting { retry_second: MS }, swarm, Exposure {}, { r, ctx => went(try {
+                let _ = ctx.edit("add", ONE)?
+                let _ = ctx.edit("add", TWO)?
+                for n in 1..4u64 {
+                    let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } && s.with({ x => x.searches() }) == 2 * n })?
+                    let at = std.sys.Clock.now()
+                    let _ = ctx.until_queue({ _ => s.with({ x => x.searches() }) > 2 * n })?
+                    let waits: [u64; 3] = [60, 300, 1800]
+                    expect(std.sys.Clock.now() - at >= (waits[n - 1] - 40) * MS)
+                }
+                let q = ctx.until_queue({ q => q.status is .Idle })?
+                expect(s.with({ x => x.searches() }) == 8 && q.titles[0].items.all({ i => i.state is .Failed && i.error.is_some() }))
+                swarm.publish(small_pack())
+                let _ = ctx.edit("retry", SHOW)?
+                let _ = ctx.all_are(["downloading"])
+                write_one(r)
+                swarm.set_rate(GI)
                 let _ = ctx.ready(2)?
             }) })? })?
         } })?
@@ -446,7 +843,7 @@ test "queue: removing a partial episode leaves files selected by get downloading
                 let _ = ctx.hub.with { h => h.until("the partial file is gone", { jobs =>
                     !exists(downloaded(r, "S01E01.mp4")) && jobs[0].selection == .Patterns(["S01E02.mp4"]) && jobs[0].status is .Downloading
                 }) }
-                expect(exists(downloaded(r, "S01E02.mp4")) && !exists("$root/trash/files"))
+                expect(exists(downloaded(r, "S01E02.mp4")) && exists("$root/trash/files/S01E01.mp4"))
             }) })? })?
         } })?
     }

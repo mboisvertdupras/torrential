@@ -2,7 +2,7 @@
 /// After the deadline the owner takes the files out of the selection before the deleter sees them.
 namespace daemon
 
-fn Owner.capture(mut o: Owner, mut d: CopyOf) needs { Disk, std.sys.Clock } fails { core.Error } {
+fn Owner.capture(mut o: Owner, mut d: CopyOf, early: bool) needs { Disk, std.sys.Clock } fails { core.Error } {
     let i = o.at(d.id) ?? return
     let m = o.jobs[i].metainfo.clone() ?? return
     let dir = daemon.layout.folder(m, o.jobs[i].record.dir)
@@ -20,64 +20,106 @@ fn Owner.capture(mut o: Owner, mut d: CopyOf) needs { Disk, std.sys.Clock } fail
         let .Ok(p) = f.pin else { continue }
         for n in d.files {
             if n.to_u64() >= m.files.len() || daemon.layout.relative(m, m.files[n.to_u64()]) != f.path { continue }
-            d.pins.push(FilePin { index: n, device: p.file.device, inode: p.file.inode, parent_device: p.folder.device, parent_inode: p.folder.inode, size: p.size })
+            let pin = FilePin { index: n, device: p.file.device, inode: p.file.inode, parent_device: p.folder.device, parent_inode: p.folder.inode, size: p.size, early: .Some(early) }
+            if !early { pin.modified = p.modified }
+            if d.pins.find_index({ old => old.index == n }) is .Some(i) {
+                // The file can grow, but a different file or folder can never take its place.
+                let old = d.pins[i]
+                if old.device == pin.device && old.inode == pin.inode && old.parent_device == pin.parent_device && old.parent_inode == pin.parent_inode {
+                    d.pins[i] = FilePin { early: old.early, ..pin }
+                }
+            } else { d.pins.push(pin) }
         }
     }
 }
 
-fn Owner.pin_removals(mut o: Owner, mut next: Lineup) needs { Disk, std.sys.Clock } fails { core.Error } {
+fn Owner.pin_removals(mut o: Owner, mut next: Lineup, token: Option<str>) needs { Disk, std.sys.Clock } fails { core.Error } {
     for b in mut next.batches {
         for q in mut b.items {
-            if q.removed.is_none() { continue }
-            if q.download.clone() is .Some(d) && d.pins.is_empty() {
+            if !(q.removed is .Some(u) && token == .Some(u.token.clone())) { continue }
+            if q.download.clone() is .Some(d) && (q.finished.is_none() || d.pins.is_empty()) {
                 let copy = d.clone()
-                if q.finished.is_some() { copy.made = false }
-                o.capture(mut copy)?
+                o.capture(mut copy, false)?
                 q.download = .Some(copy)
             }
         }
     }
 }
 
+/// Giving up an unfinished item, by hand or after a failed trial, undoes only what it added.
+fn CopyOf.unfinished(d: CopyOf) -> CopyOf { CopyOf { files: d.added.clone(), restore: true, ..d.clone() } }
+
+/// A disk that stopped answering delays only its job. A failure to save the queue itself has no job.
+struct CleanupWait { until: i64, delay: i64, why: str }
+
+fn Runner.defer_cleanup(mut r: Runner, id: Option<core.TorrentId>, why: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let delay: i64 = 500
+    if !why.is_empty() {
+        if r.cleanup.get_cloned(id) is .Some(last) && last.why == why { delay = std.num.min<i64>(60_000, 2 * last.delay) }
+        else {
+            delay = 1000
+            let what = match id { .Some(job) => short(job), .None => "a queued download" }
+            daemon.log.lost("remove $what", why)
+        }
+    }
+    r.cleanup.insert(id, CleanupWait { until: wall_ms() + delay, delay, why: why.clone() })
+}
+
 fn Owner.expire_queue(mut o: Owner) needs { Owning } {
     let due = o.runner.due ?? return
     if o.stop.on || wall_ms() < due { return }
     match (try o.clean_queue()) {
-        .Ok(_) => {},
-        .Err(e) => { daemon.log.say("the queue could not remove a download: ${e.line()}"); o.runner.due = .Some(wall_ms() + 5000) },
+        .Ok(_) => { let _ = o.runner.cleanup.remove(.None) },
+        .Err(e) => o.runner.defer_cleanup(.None, e.line()),
     }
+    o.runner.due = o.line.due(o.runner)
 }
 
 fn Owner.clean_queue(mut o: Owner) needs { Owning } fails { core.Error } {
-    if o.line.settings.cleanup.is_empty() {
-        let now = wall_ms()
+    let now = wall_ms()
+    if o.line.batches.any({ b => b.items.any({ q => q.removed is .Some(u) && now >= u.until }) }) {
         let next = o.line.clone()
-        let cleanup: Vec<CopyOf> = []
         for b in o.line.batches {
             for q in b.items {
-                if q.removed is .Some(u) && now >= u.until && q.download is .Some(d) { cleanup.push(d.clone()) }
+                if q.removed is .Some(u) && now >= u.until && q.download is .Some(d) {
+                    next.settings.cleanup.push(if q.finished.is_some() { d.clone() } else { d.unfinished() })
+                }
             }
         }
         for b in mut next.batches {
             b.items.retain({ q => !(q.removed is .Some(u) && now >= u.until) })
         }
-        next.settings.cleanup = cleanup
         o.commit_queue(move next)?
     }
-    let d = o.line.settings.cleanup.get_cloned(0) ?? return
-    if o.has(d.id) && !o.discard_copy(d)? { o.runner.due = .Some(wall_ms() + 500); return }
-    // Removing the job also forgets its pending cleanup.
-    if o.line.settings.cleanup.get_cloned(0) == .Some(d) {
-        let next = o.line.clone()
-        let _ = next.settings.cleanup.try_remove(0)
-        o.commit_queue(move next)?
+    // Keep the order within a pack, but a stream or a locked file need not hold up another download.
+    let waiting = no_ids()
+    for i in 0..o.line.settings.cleanup.len() {
+        let d = o.line.settings.cleanup[i].clone()
+        if !waiting.insert(d.id) { continue }
+        if o.runner.cleanup.get_cloned(.Some(d.id)) is .Some(w) && now < w.until { continue }
+        if o.has(d.id) {
+            match (try o.discard_copy(d)) {
+                .Ok(true) => {},
+                .Ok(false) => { o.runner.defer_cleanup(.Some(d.id), ""); continue },
+                .Err(e) => { o.runner.defer_cleanup(.Some(d.id), e.line()); continue },
+            }
+        }
+        let _ = o.runner.cleanup.remove(.Some(d.id))
+        // Removing the job also forgets its pending cleanup.
+        if o.line.settings.cleanup.get_cloned(i) == .Some(d) {
+            let next = o.line.clone()
+            let _ = next.settings.cleanup.try_remove(i)
+            o.commit_queue(move next)?
+        }
+        o.schedule()
+        o.wake_queue()
+        return
     }
-    o.schedule()
-    o.wake_queue()
 }
 
-fn Lineup.needs_file(l: Lineup, id: core.TorrentId, n: u32) -> bool {
+fn Lineup.needs_file(l: Lineup, id: core.TorrentId, n: u32, unfinished: bool) -> bool {
     for b in l.batches { for q in b.items {
+        if unfinished && q.finished.is_some() { continue }
         if q.download is .Some(d) && d.id == id && d.files.contains(n) { return true }
     } }
     false
@@ -127,7 +169,7 @@ fn Owner.discard_copy(mut o: Owner, d: CopyOf) -> bool needs { Owning } fails { 
     let i = o.index(d.id)
     if o.draining.contains(d.id) || o.streamed_now(d.id) || o.holds.testing(d.id) || o.jobs[i].verify.is_some() { return false }
     let c = o.jobs[i].chosen() ?? return true
-    let gone = [n for n in d.files if n.to_u64() < c.wanted.len() && !o.line.needs_file(d.id, n)]
+    let gone = [n for n in d.files if n.to_u64() < c.wanted.len() && !o.line.needs_file(d.id, n, false)]
     let stay = [c.wanted[n] && !gone.contains(n.to_u32()) for n in 0..c.wanted.len()]
     let all = !stay.contains(true)
     if all {
@@ -138,7 +180,7 @@ fn Owner.discard_copy(mut o: Owner, d: CopyOf) -> bool needs { Owning } fails { 
             o.jobs[i].observed = .Absent
             return false
         }
-    } else if stay != c.wanted || d.restore && d.before is .Some(old) && old.intent != o.jobs[i].record.intent {
+    } else if stay != c.wanted || d.restore && d.before is .Some(old) && old.intent != o.jobs[i].record.intent && !(o.jobs[i].record.intent is .Done { .. }) {
         o.reduce_pack(i, d, c.metainfo, stay)?
         if o.draining.contains(d.id) { return false }
     }
@@ -151,14 +193,16 @@ fn Owner.discard_copy(mut o: Owner, d: CopyOf) -> bool needs { Owning } fails { 
         let file = c.metainfo.files[n.to_u64()]
         let path = daemon.layout.relative(c.metainfo, file)
         if daemon.files.join(dir, path) != daemon.layout.path(c.metainfo, file, root) { continue }
-        let permanent = d.made && d.added.contains(n) && pin.size <= file.size
-        files.push(Pinned { path, pin: .Ok(Pin { folder: identity(pin.parent_device.cast_signed(), pin.parent_inode.cast_signed()), file: identity(pin.device.cast_signed(), pin.inode.cast_signed()), size: pin.size, permanent }) })
+        let modified: Option<i64> = if d.restore { .None } else { pin.modified }
+        let permanent = d.made && d.added.contains(n) && pin.early == .Some(true) && pin.size <= file.size && (d.restore || modified.is_some())
+        files.push(Pinned { path, pin: .Ok(Pin { folder: identity(pin.parent_device.cast_signed(), pin.parent_inode.cast_signed()), file: identity(pin.device.cast_signed(), pin.inode.cast_signed()), size: pin.size, permanent, modified }) })
     }
     let beside: Vec<str> = if all { daemon.layout.beside(c.metainfo, root) } else { [] }
     let in_use = o.in_use_except(if all { .Some(d.id) } else { .None })
+    if in_use is .Err(why) { fail core.Error.new(.StorageError, why) }
     let discard = Look.Discard { trash: o.config.trash.clone(), files, in_use, beside }
     match o.reach.ask(dir, discard)? {
-        .Discard(.Again { .. }) => return false,
+        .Discard(.Again { .. }) => fail core.Error.new(.StorageError, BUSY),
         .Discard(.Done(r) | .Refused(r)) => {
             for k in r.kept { daemon.log.say("kept ${k.0}, for ${k.1}") }
             for t in r.trashed { daemon.log.say("moved ${t.0} to the Trash") }

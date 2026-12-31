@@ -76,7 +76,7 @@ pub fn play(ctx: daemon.Ctx, ask: PlayTitle, report: |core.AttemptEvent| -> ()) 
     let outcome: Outcome = match played { .Ok(p) => .Played(p), .Err(error) => .Failed { error, tried: w.tried.clone() } }
     report(outcome.step())
     if outcome is .Played(p) {
-        if ask.replace is .Some(old) { if old != p.job { let _: Option<Vec<core.Change>> = try ctx.pause([old.hex()]) } }
+        if ask.replace is .Some(old) && old != p.job { let _: Option<()> = try ctx.replaced(old) }
         if ask.leaving is .Some(old) { if old != p.job { ctx.let_go(old) } }
     }
     outcome
@@ -337,7 +337,7 @@ fn Walk.try_source(mut w: Walk, ctx: daemon.Ctx, a: Trying, release: core.Releas
         .Err(reason) => {
             ctx.give_up(hold)
             if a.ask.queue.is_some() {
-                if reason is .TooLarge { error } | .Failed { error } && error.code is .DiskFull | .DaemonUnavailable | .Interrupted | .NetworkUnavailable { fail error.clone() }
+                if reason is .TooLarge { error } | .Failed { error } && error.code is .DiskFull | .StorageError | .DaemonUnavailable | .Interrupted | .NetworkUnavailable { fail error.clone() }
                 if ctx.waiting_for()? is .Some(interface) { fail unreachable(interface) }
             }
             ctx.titles.fail_release(release.id, reason)

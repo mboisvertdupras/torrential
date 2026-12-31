@@ -125,7 +125,7 @@ pub linear enum Command {
     Cached { id: core.TorrentId, reply: Reply<Option<Metainfo>> },
     Status { refs: Vec<str>, reply: Reply<Vec<core.Job>> },
     WaitingFor { reply: Reply<Option<str>> },
-    Pause { refs: Vec<str>, reply: Reply<Vec<core.Change>> },
+    Pause { refs: Vec<str>, replacing: bool, reply: Reply<Vec<core.Change>> },
     Resume { refs: Vec<str>, all: bool, reply: Reply<Vec<core.Change>> },
     Remove { refs: Vec<str>, delete: bool, reply: Reply<Vec<core.Change>> },
     Verify { reference: str, repair: bool, reply: Reply<Vec<core.Change>> },

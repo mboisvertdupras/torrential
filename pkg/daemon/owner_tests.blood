@@ -22,6 +22,7 @@ struct Setting {
     max_size: Option<u64> = .None
     deletion_pause: u64 = 0
     undo_ms: i64 = 10_000
+    retry_second: u64 = SECOND
     /// How long a title play waits.
     timing: daemon.titles.Timing = TIMING
     /// The preferences in config.yaml, and the display of this machine: none, as on a server.
@@ -41,6 +42,7 @@ fn rig_config(root: str, s: Setting) -> OwnerConfig {
     OwnerConfig {
         default_dir: host.native("$root/downloads"), probe_dir: host.native("$root/probes"), max_active: 3, save_resume_every: 100 * MS, stall_after: STALL, writes_stop_within: SECOND,
         plays: Plays { root: host.native("$root/plays"), max: s.plays_max, idle_after: s.idle_after }, trash: .At(host.native("$root/trash")), deletion_pause: s.deletion_pause, undo_ms: s.undo_ms,
+        retry_second: s.retry_second,
     }
 }
 
@@ -140,7 +142,7 @@ fn Rig.play(r: Rig, h: Hub, source: Source, files: Vec<u32>) -> core.Job fails {
 
 fn results(changes: Vec<core.Change>) -> Vec<(str, str)> { [(c.id[0..6].clone(), c.result.word()) for c in changes] }
 
-fn Hub.pause(h: Hub, refs: Vec<str>) -> Vec<(str, str)> fails { core.Error } { results(h.ask<Vec<core.Change>>({ move reply => .Pause { refs: refs.clone(), reply: move reply } })?) }
+fn Hub.pause(h: Hub, refs: Vec<str>) -> Vec<(str, str)> fails { core.Error } { results(h.ask<Vec<core.Change>>({ move reply => .Pause { refs: refs.clone(), replacing: false, reply: move reply } })?) }
 
 fn Hub.resume(h: Hub, refs: Vec<str>, all: bool) -> Vec<(str, str)> fails { core.Error } { results(h.ask<Vec<core.Change>>({ move reply => .Resume { refs: refs.clone(), all, reply: move reply } })?) }
 
