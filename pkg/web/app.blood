@@ -11,6 +11,8 @@ pub enum Msg {
     Follow { to: str, replace: bool },
     /// The browser went back or forward.
     Moved,
+    /// The player's last frame has faded back into the page.
+    Faded,
     /// A key was pressed anywhere, after whatever has focus heard it.
     Key,
     /// A click anywhere, before what it landed on hears it.
@@ -125,6 +127,7 @@ pub struct App {
     background: str = ""
     lens: f64 = -1.0
     moving: bool = false
+    fading: Option<Timer> = .None
     torrents: TorrentsPage = TorrentsPage {}
     downloads: DownloadsPage = DownloadsPage {}
     devices: DevicesPage = DevicesPage {}
@@ -193,6 +196,7 @@ fn update(mut a: App, move msg: Msg, ev: web.js.Val, move reply: web.api.Reply) 
         .Idle => {}
         .Follow { to, replace } => follow(mut a, ev, to, replace),
         .Moved => arrive(mut a),
+        .Faded => a.fading = .None,
         .Key => {
             key(mut a, ev)
             if !a.quiet { a.turn += 1 }
@@ -240,7 +244,7 @@ fn update(mut a: App, move msg: Msg, ev: web.js.Val, move reply: web.api.Reply) 
         .Player(m) => a.player_heard(move m, ev, reply),
         .Stage { n, m } => if n == a.stage.n { a.stage_heard(move m, ev, reply) } else { a.quiet = true },
         .Source(m) => a.source_heard(m, ev),
-        .AnyKey => a.stage_any_key(),
+        .AnyKey => a.stage_any_key(ev),
         .Filled => a.stage_filled(),
         .Seen => a.stage_visibility(),
         .Leaving => a.stage_hidden(),
@@ -283,11 +287,8 @@ fn key(mut a: App, ev: web.js.Val) needs { Page } {
 
 fn clicked(mut a: App, ev: web.js.Val) needs { Page } {
     a.quiet = true
-    let cast = a.cast_open()
     if a.title.menu && !ev.get("target").within(".get-wrap") { a.download_menu(false) }
-    a.picker_outside(ev)
-    a.stage.cast_closed = cast && !a.cast_open()
-    a.menu_outside(ev)
+    if !a.cast_open() { a.picker_outside(ev) }
     a.remotes_outside(ev)
 }
 
@@ -297,6 +298,7 @@ fn follow(mut a: App, ev: web.js.Val, to: str, replace: bool) needs { Page } {
     if ev.get("defaultPrevented").truthy() || ev.get_number("button") != 0.0 { return }
     for held in ["metaKey", "ctrlKey", "shiftKey", "altKey"] { if ev.get(held).truthy() { return } }
     let _ = ev.call("preventDefault", [])
+    if to.starts_with("/play/") && !a.route.is_player() { focus_still(ev.get("currentTarget")) }
     navigate(mut a, to, replace)
 }
 
@@ -359,6 +361,15 @@ fn arrive(mut a: App) needs { Page } {
         a.remote_arrived()
         return
     }
+    let opening = route.is_player() && !a.route.is_player()
+    if opening {
+        a.clear(a.fading)
+        a.fading = .None
+    } else if !route.is_player() && a.route.is_player() {
+        // Keep only the picture, not the stream or any of the player's requests.
+        let _ = web.js.GLOBAL.get("artwork").call("leave", [])
+        a.fading = a.after(460.0, .Faded)
+    }
     a.net.leave(mut a.slots, a.scope)
     a.scope += 1
     for owner in [Owner.Torrents, Owner.Title, Owner.Player] { a.stream_drop(owner) }
@@ -379,6 +390,10 @@ fn arrive(mut a: App) needs { Page } {
     a.jobs_stop()
     a.route = route
     mounted(mut a)
+    // Search and download straight away, but let the page finish moving before starting the decoder.
+    if opening && !web.js.media("(prefers-reduced-motion: reduce)") {
+        a.player.opening = a.after(420.0, .Player(.Opened))
+    }
     let search = history().get("state").get("search")
     if search.exists() && !a.home.open {
         a.home.open = true
@@ -424,17 +439,13 @@ fn view(a: App) -> Vec<web.dom.Node> needs { Page } {
         .Torrents { query, everything } => torrents_view(a, query, everything),
         .Downloads => downloads_view(a),
         .Devices => devices_view(a),
-        .Play { .. } | .Watch { .. } => player_view(a),
         _ => box("main", "mx-auto flex min-h-dvh max-w-4xl flex-col items-start justify-center gap-2 px-page", [
             say("h1", "text-lg font-medium text-ink", "There is no page here"),
             link("/", "relative hit-area rounded-sm text-sm text-action hover:text-ink", [], [txt("Go home")]),
         ]),
     }
     let bar = remotes_view(a)
-    // Try again starts a title's page over.
-    let round = if a.route is .Play { .. } { web.text.glue([" ", web.text.whole(a.player.round.to_u64())]) } else { "" }
-    [if has_header(a) { header(a) } else { none() }, page.keyed(web.text.glue([a.route.place(), round])), bar.0, bar.1, search_overlay(a),
-        if a.route.is_player() { none() } else { queue_notices(a) }]
+    [if has_header(a) { header(a) } else { none() }, page.keyed(a.route.place()), bar.0, bar.1, search_overlay(a), queue_notices(a)]
 }
 
 /// What a part of the page shows now.
@@ -475,18 +486,29 @@ fn draw(mut a: App) needs { Page } {
         web.dom.Pen.clear()
         // Out of the app while its parts are drawn from the rest.
         let slots = std.mem.replace(mut a.slots, web.dom.Slots.new())
-        let page = std.mem.replace(mut a.page, web.dom.unmounted())
-        let keep: Option<QueueFocus> = if (a.route is .Downloads || a.title.menu) && !a.moving { queue_focus() } else { .None }
-        page.show(a, mut slots, view(a), mut told)
-        if keep is .Some(place) && active().is_none() { place.restore() }
-        a.page = move page
         let sheets = std.mem.replace(mut a.sheets, web.dom.unmounted())
-        sheets.show(a, mut slots, picker_sheet(a), mut told)
+        if a.route.is_player() {
+            // Leave the page in place underneath, except for a modal in the browser's top layer.
+            if a.moving && web.js.find("#root dialog[open]").exists() {
+                let page = std.mem.replace(mut a.page, web.dom.unmounted())
+                page.show(a, mut slots, [], mut told)
+                a.page = move page
+            }
+            sheets.show(a, mut slots, [player_view(a)], mut told)
+        } else {
+            let page = std.mem.replace(mut a.page, web.dom.unmounted())
+            let keep: Option<QueueFocus> = if (a.route is .Downloads || a.title.menu) && !a.moving { queue_focus() } else { .None }
+            page.show(a, mut slots, view(a), mut told)
+            if keep is .Some(place) && active().is_none() { place.restore() }
+            a.page = move page
+            if a.fading.is_none() { sheets.show(a, mut slots, picker_sheet(a), mut told) }
+        }
         a.sheets = move sheets
         a.slots = move slots
         if a.moving {
             a.moving = false
-            restore_place(a)
+            if a.route.is_player() { let _ = web.js.GLOBAL.get("artwork").call("enter", []) }
+            else { restore_place(a) }
         }
         let later = std.mem.take(mut a.later)
         if told.is_empty() && later.is_empty() { break }
@@ -519,6 +541,7 @@ pub fn start() -> u64 needs { web.js.Js } {
     provide { Browser.Live, web.dom.Pen.Live(draft) } {
         history().set_text("scrollRestoration", "manual")
         let host = web.js.GLOBAL.get("location").get("hostname").to_text()
+        let route = here()
         let a = App {
             page: web.dom.mount(document.call("getElementById", [web.js.text("root")])),
             sheets: web.dom.mount(document.get("body")),
@@ -528,7 +551,8 @@ pub fn start() -> u64 needs { web.js.Js } {
             draft: at,
             local: host == "127.0.0.1" || host == "localhost" || host == "[::1]",
             href: web.js.GLOBAL.get("location").get("href").to_text(),
-            route: here(),
+            moving: route.is_player(),
+            route,
         }
         a.hear("popstate", .Moved, false)
         a.hear("keydown", .Key, false)

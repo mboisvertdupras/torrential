@@ -160,13 +160,12 @@ fn App.native_sync(mut a: App) needs { Page } {
 
 fn cue_key(c: web.vtt.Cue) -> str needs { web.js.Js } { web.text.glue([web.text.number(c.start), ":", c.text]) }
 
-/// The subtitle lines over the picture. `lifted` moves them up clear of the controls.
-fn lines_view(a: App, lifted: bool) -> web.dom.Node needs { Page } {
+/// The subtitle lines over the picture, including cues placed above the usual stack.
+fn lines_view(a: App) -> web.dom.Node needs { Page } {
     let style_of = a.stage.style
     let lines = a.stage.lines.clone()
     // Shown while the style is being changed and no line is on screen, so there is something to judge by.
-    let n = a.stage.menu.len()
-    if lines.is_empty() && n > 0 && a.stage.menu[n - 1] == Setting.Style {
+    if lines.is_empty() && a.stage.panel == .Tracks {
         lines.push(web.vtt.Cue {
             start: 0.0, end: 0.0, place: .Bottom, text: "sample",
             lines: [[web.vtt.Span { text: "Subtitles look like this.", italic: false, bold: false, underline: false }]],
@@ -176,12 +175,12 @@ fn lines_view(a: App, lifted: bool) -> web.dom.Node needs { Page } {
     let backing = match style_of.backing { .Shadow => " text-over-video", .Outline => " text-outlined", .Box => "" }
     let stack = web.text.glue(["absolute inset-x-[6%] flex flex-col items-center gap-[0.15em] text-center", backing])
     let boxed = style_of.backing == web.storage.Backing.Box
-    el("div", "group/subtitles pointer-events-none absolute inset-0 text-[calc(clamp(1.125rem,min(2.6vw,4.6vh),3.25rem)*var(--scale))]/[1.3] font-medium text-white", [
-        set_if(lifted, "data-lifted", ""), set("data-subtitles", ""), style("--scale", web.text.number(style_of.scale)), style("--lift", percentage(style_of.lift)),
+    el("div", "pointer-events-none absolute inset-0 text-[calc(clamp(18px,min(2.6vw,4.6vh),52px)*var(--scale))]/[1.3] font-[560] text-white", [
+        set("data-subtitles", ""), style("--scale", web.text.number(style_of.scale)), style("--lift", web.text.number(style_of.lift)),
     ], [
-        lines_at(lines, .Top, web.text.glue([stack, " top-[5%] transition-[top] duration-200 group-data-lifted/subtitles:top-20 motion-reduce:transition-none"]), boxed),
+        lines_at(lines, .Top, "$stack p-high top-[5%]", boxed),
         lines_at(lines, .Middle, web.text.glue([stack, " top-1/2 -translate-y-1/2"]), boxed),
-        lines_at(lines, .Bottom, web.text.glue([stack, " bottom-(--lift) transition-[bottom] duration-200 group-data-lifted/subtitles:bottom-[max(var(--lift),--spacing(30))] motion-reduce:transition-none"]), boxed),
+        lines_at(lines, .Bottom, "$stack p-subs", boxed),
     ])
 }
 

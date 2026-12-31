@@ -56,20 +56,22 @@ fn twentieth(share: f64) -> f64 { web.text.round(clamp(share) * 100.0 * 20.0) / 
 fn App.bar_frame(mut a: App, time: f64) needs { Page } {
     let length = a.stage.length() ?? 0.0
     let down = a.stage.remaining && length > 0.0
-    let left = if down { std.f64.max(0.0, length - time) } else { time }
-    let reads = (std.f64.floor(left), down)
+    let second = std.f64.floor(time)
+    let reads = (second, down)
     if reads.0 != a.stage.drawn_clock.0 || down != a.stage.drawn_clock.1 {
         a.stage.drawn_clock = reads
-        let shown = if down { web.text.glue(["−", web.format.clock(left)]) } else { web.format.clock(left) }
-        for part in [Part.Clock, Part.ClockToo] { if a.player.parts[part.at()].exists() { a.player.parts[part.at()].set_text("textContent", shown) } }
+        let left = std.f64.max(0.0, length - second)
+        let shown = if length <= 0.0 { "–:––" } else if down { "−${web.format.clock(left)}" } else { web.format.clock(length) }
+        a.player.parts[Part.Clock.at()].set_text("textContent", web.format.clock(time))
+        a.player.parts[Part.ClockToo.at()].set_text("textContent", shown)
     }
     let bar = a.player.parts[Part.Bar.at()]
     if length <= 0.0 || !bar.exists() { return }
     let fraction = clamp(time / length)
     if apart(fraction, a.stage.drawn_at) > 0.00002 {
         a.stage.drawn_at = fraction
-        a.player.parts[Part.Played.at()].set_number("scale", fraction, " 1")
-        a.player.parts[Part.Thumb.at()].set_number("left", fraction * 100.0, "%")
+        a.player.parts[Part.Played.at()].set_text("transform", "scaleX(${web.text.number(fraction)})")
+        a.player.parts[Part.Thumb.at()].set_text("transform", "translateX(${percentage(fraction * 100.0)})")
     }
     let edges: [f64; 128] = [0.0; 128]
     let n = a.player.video.get("buffered").ranges(mut edges)
@@ -86,7 +88,6 @@ fn App.bar_frame(mut a: App, time: f64) needs { Page } {
         let painted = paint([Range { from: r.0, to: r.1, color: "rgb(255 255 255 / 0.5)" } for r in a.stage.buffered])
         a.player.parts[Part.Buffered.at()].set_text("background", painted)
     }
-    let second = std.f64.floor(time)
     if second != a.stage.drawn_second {
         a.stage.drawn_second = second
         bar.set_attribute("aria-valuenow", web.text.number(second))
@@ -162,7 +163,7 @@ fn App.bar_view(a: App) -> web.dom.Node needs { Page } {
     let hung: Vec<web.dom.Node> = []
     let over = none()
     if a.stage.pointed is .Some(at) {
-        over = el("div", "absolute inset-y-0 left-0 w-(--at) bg-white/25", [style("--at", percentage(at * 100.0))], [])
+        over = el("div", "absolute inset-0 origin-left bg-white/25", [style("transform", "scaleX(${web.text.number(at)})")], [])
         if length > 0.0 { hung.push(a.preview(at, at * length)) }
     }
     let events = [("pointerdown", StageMsg.BarDown), ("pointermove", StageMsg.BarMove), ("pointerup", StageMsg.BarUp), ("pointercancel", StageMsg.BarCancel), ("pointerleave", StageMsg.BarLeave)]
@@ -174,17 +175,16 @@ fn App.bar_view(a: App) -> web.dom.Node needs { Page } {
     ])
     let track: Vec<web.dom.Attr> = if mask.is_empty() { [] } else { [style("mask-image", mask), style("-webkit-mask-image", mask)] }
     let kids: Vec<web.dom.Node> = [
-        el("div", "absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-black/35 transition-[height] duration-150 group-hover/seek:h-1.75 group-focus-visible/seek:h-1.75 group-data-dragging/seek:h-1.75 motion-reduce:transition-none pointer-coarse:h-1.5", track, [
-            div("absolute inset-0 bg-white/15", []),
+        el("div", "p-rail", track, [
             el("div", "absolute inset-0", [style("background", downloaded_paint(downloaded))], []),
             el("div", "absolute inset-0", [ready(a.on_stage(.Shown(.Buffered)))], []),
             over,
-            el("div", "absolute inset-0 origin-left scale-x-0 bg-action", [ready(a.on_stage(.Shown(.Played)))], []),
+            el("div", "p-played", [ready(a.on_stage(.Shown(.Played)))], []),
         ]),
-        el("div", "pointer-events-none absolute top-1/2 size-3.5 -translate-1/2 scale-0 rounded-full bg-ink ring-1 ring-black/20 transition-transform duration-150 group-hover/seek:scale-100 group-focus-visible/seek:scale-100 group-data-dragging/seek:scale-110 motion-reduce:transition-none pointer-coarse:scale-100 tv:group-focus/seek:scale-100", [ready(a.on_stage(.Shown(.Thumb)))], []),
+        el("div", "p-knob", [ready(a.on_stage(.Shown(.Thumb)))], [box("i", "", [])]),
     ]
     kids.append_move(hung)
-    el("div", "group/seek relative h-6 cursor-pointer touch-none rounded-sm aria-disabled:cursor-default pointer-coarse:h-11", attrs, kids)
+    el("div", "p-line", attrs, kids)
 }
 
 /// What is under the pointer: the time, the chapter, and the picture where the file has it.
@@ -192,12 +192,13 @@ fn App.preview(a: App, at: f64, time: f64) -> web.dom.Node needs { Page } {
     let chapter: str = match (a.stage.media.chapters.find { c => c.start <= time && time < c.end }) { .Some(c) => (c.title ?? "").clone(), .None => "" }
     let aspect = 16.0 / 9.0
     if a.stage.media.video is .Some(v) { if v.height > 0 { aspect = v.width.to_f64() / v.height.to_f64() } }
-    el("div", "pointer-events-none absolute bottom-full left-[clamp(var(--half),var(--at),100%-var(--half))] flex -translate-x-1/2 flex-col items-center gap-1.5 pb-1 [--half:--spacing(26)]", [style("--at", percentage(at * 100.0))], [
+    el("div", "p-peek", [style("--at", percentage(at * 100.0))], [
         if a.stage.thumb.shown.is_empty() { none() } else {
             el("img", "w-52 rounded-lg bg-black object-cover ring-1 ring-white/25", [set("src", a.stage.thumb.shown), set("alt", ""), style("aspect-ratio", web.text.number(aspect))], [])
         },
         div("flex max-w-52 flex-col items-center text-center text-over-video", [
-            if chapter.is_empty() { none() } else { say("div", "max-w-full truncate text-xs font-medium text-ink/85", chapter) },
+            if !web.pieces.is_downloaded(a.downloaded(), at, 0.0) { say("span", "", "Not downloaded yet") }
+            else if chapter.is_empty() { none() } else { say("span", "max-w-full truncate", chapter) },
             say("div", "text-sm font-semibold text-ink tabular-nums", web.format.clock(time)),
         ]),
     ])

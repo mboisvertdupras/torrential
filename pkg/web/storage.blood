@@ -81,7 +81,7 @@ pub struct Preferences {
     pub subtitles: Option<str> = .None
     @std.Json(rename: "subtitleStyle") pub style: SubtitleStyle = SubtitleStyle {}
     /// The time readout counts down to the end instead of showing the length.
-    @std.Json(rename: "showRemaining") pub show_remaining: bool = false
+    @std.Json(rename: "showRemaining") pub show_remaining: bool = true
 }
 
 const POSITIONS: str = "torrential:positions"
@@ -139,7 +139,7 @@ fn preferences_of(text: str) -> Preferences needs { web.js.Js } {
     p.volume = r.float(r.member(0, "volume")) ?? p.volume
     p.speed = r.float(r.member(0, "speed")) ?? p.speed
     p.muted = r.yes(r.member(0, "muted"))
-    p.show_remaining = r.yes(r.member(0, "showRemaining"))
+    p.show_remaining = r.kind(r.member(0, "showRemaining")) != web.wire.Kind.No
     let subtitles = r.member(0, "subtitles")
     if r.kind(subtitles) == web.wire.Kind.Text { p.subtitles = .Some(r.words(subtitles)) }
     let style = r.member(0, "subtitleStyle")

@@ -82,6 +82,7 @@ struct Prime {
 pub enum Primed { Answered, Chunk, Broke, Slow }
 
 pub enum PlayerMsg {
+    Opened,
     Began { turn: u32 },
     /// What this browser decodes is known, which the engine ranks sources by.
     Ask { errand: Errand, turn: u32 },
@@ -92,6 +93,7 @@ pub enum PlayerMsg {
     Keep(web.api.PlayTitle),
     Prime { turn: u32, step: Primed },
     Back,
+    Watched,
     Retry,
     /// Looks for another source again.
     Look,
@@ -100,6 +102,7 @@ pub enum PlayerMsg {
 }
 
 pub struct Player {
+    opening: Option<Timer> = .None
     /// Counts Try agains, which start the page over.
     round: u32 = 0
     /// A release to play instead of letting the engine choose.
@@ -155,7 +158,7 @@ fn App.player_open(mut a: App, source: Option<str>) needs { Page } {
     for part in old.parts { if part.exists() { part.release() } }
     if old.native.exists() { old.native.release() }
     a.player = Player {
-        round: old.round + 1, source: source.clone(), chosen: source.clone(), tab: old.tab, frames: old.frames, coming: old.coming,
+        round: old.round + 1, opening: old.opening, source: source.clone(), chosen: source.clone(), tab: old.tab, frames: old.frames, coming: old.coming,
     }
     a.stream_drop(.Player)
     let turn = a.errand_start(.Open)
@@ -178,6 +181,7 @@ fn App.player_open(mut a: App, source: Option<str>) needs { Page } {
 }
 
 pub fn App.player_leave(mut a: App) needs { Page } {
+    a.clear(a.player.opening)
     a.stage_leave()
     a.errands_leave()
     for part in a.player.parts.clone() { if part.exists() { part.release() } }
@@ -364,7 +368,7 @@ fn App.errand_ready(mut a: App, errand: Errand, media: web.api.MediaInfo) needs 
             a.player_swap(Current { started, media: media.clone(), start, resumed, poster: "", held: false })
         }
         .Recover => {
-            a.player_swap(Current { started, media: media.clone(), start: a.place(), resumed: false, poster: a.still(), held: false })
+            a.player_swap(Current { started, media: media.clone(), start: a.place(), resumed: false, poster: "", held: false })
             a.player.moved_until = .Some(web.Browser.steady() + MOVED_MS)
             a.player_tell(.Playing)
         }
@@ -566,7 +570,7 @@ pub fn App.player_stuck(mut a: App, error: web.api.Error) needs { Page } {
 
 /// The person chose a source from the list.
 pub fn App.player_chose(mut a: App, id: str) needs { Page } {
-    a.stage.sources = false
+    a.panel(.Closed)
     let current = match a.player.current.clone() { .Some(c) => c, .None => return }
     if a.chosen(.Player, id, current.started.release) is .Some(release) { a.player_switch(release) }
 }
@@ -654,7 +658,7 @@ fn App.player_save(mut a: App, time: f64, length: Option<f64>, starts: bool) nee
     }
     let release: Option<str> = match current.started.release { .Some(r) => .Some(r.id.text()), .None => .None }
     let entry = web.api.Position { video: current.started.video, position: time, duration: known, release, tab: a.player.tab.clone(), starts }
-    let _ = a.net.send(mut a.slots, web.net.Ask { path: "/api/watched", body: entry.wire(), keepalive: true }, .Idle)
+    let _ = a.net.send(mut a.slots, web.net.Ask { path: "/api/watched", body: entry.wire(), keepalive: true }, .Player(.Watched))
 }
 
 fn App.player_forget(mut a: App) needs { Page } {
@@ -734,6 +738,12 @@ fn App.neighbor(a: App, next: bool) -> Option<(str, str)> {
         if at is .Some(i) && i < videos.len() { return .Some((episode_of(videos[i].path, release), web.route.watch(a.stage.id, .Some(videos[i].index)))) }
         return .None
     }
+    let e = match a.adjacent_episode(next) { .Some(e) => e, .None => return .None }
+    let video = "${title_of(a.player_video())}:${e.episode.season}:${e.episode.episode}"
+    .Some(("${web.words.episode_code(e.episode)} · ${web.words.episode_name(e)}", web.route.play(video, .None)))
+}
+
+fn App.adjacent_episode(a: App, next: bool) -> Option<core.EpisodeInfo> {
     let page = match a.player_page() { .Some(p) => p, .None => return .None }
     let video = match video_of(a.player_video()) { .Some(v) => v, .None => return .None }
     let here = match web.words.find_episode(page.details.seasons, video) { .Some(e) => e, .None => return .None }
@@ -742,8 +752,7 @@ fn App.neighbor(a: App, next: bool) -> Option<(str, str)> {
     if !next && at == 0 { return .None }
     let to = if next { at + 1 } else { at - 1 }
     if to >= order.len() { return .None }
-    let e = order[to]
-    .Some((web.text.glue([web.words.episode_code(e.episode), " · ", web.words.episode_name(e)]), web.route.play(web.text.glue([page.details.card.id.text(), ":", web.text.whole(e.episode.season.to_u64()), ":", web.text.whole(e.episode.episode.to_u64())]), .None)))
+    .Some(order[to].clone())
 }
 
 fn spaced_name(path: str) -> str {
@@ -765,7 +774,10 @@ fn episode_of(path: str, release: str) -> str {
 /// A name for what plays, over the picture, and what is under it.
 fn App.heading(a: App) -> (str, str) {
     if !(a.route is .Watch { .. }) { return (a.player_name(), a.player_detail()) }
-    let play = match a.playing() { .Some(p) => p, .None => return ("", "") }
+    let play = match a.playing() {
+        .Some(p) => p,
+        .None => return match a.playing_job() { .Some(j) => release_heading(j.name ?? "", ""), .None => ("", "") },
+    }
     release_heading(play.name, if a.stage.videos.len() > 1 { play.video.path.clone() } else { "" })
 }
 
@@ -840,7 +852,11 @@ pub fn App.player_settle(mut a: App) needs { Page } {
 /// A key was pressed anywhere. Until the video plays, only Back does something, and a TV's browser is kept from also
 /// going back a page by itself.
 pub fn App.player_key(mut a: App, ev: web.js.Val) needs { Page } {
-    if a.stage.on {
+    if ev.get("key").to_text() == "Tab" {
+        player_tab(ev)
+        return
+    }
+    if a.player.video.exists() {
         a.stage_key(ev)
         return
     }
@@ -852,6 +868,7 @@ pub fn App.player_key(mut a: App, ev: web.js.Val) needs { Page } {
 
 pub fn App.player_heard(mut a: App, move m: PlayerMsg, ev: web.js.Val, reply: web.api.Reply) needs { Page } {
     match move m {
+        .Opened => a.player.opening = .None,
         .Began { turn } => {
             if turn != a.player.coming[0].turn { return }
             match (try reply.read<web.api.PlayInfo>()) {
@@ -878,6 +895,15 @@ pub fn App.player_heard(mut a: App, move m: PlayerMsg, ev: web.js.Val, reply: we
         }
         .Prime { turn, step } => if turn == a.player.coming[2].turn { a.prime_heard(step, ev) },
         .Back => a.player_back(),
+        // Back can ask for the page before the engine has heard the last save.
+        .Watched => {
+            a.quiet = true
+            if a.route is .Title { id, .. } { a.title_ask(id) }
+            if a.route is .Home { .. } {
+                a.shelf_ask()
+                if !a.home.selected.is_empty() { a.select_title(a.home.selected.clone()) }
+            }
+        }
         .Retry => a.player_open(a.player.chosen.clone()),
         .Look => a.player_tell(.Retry { now: web.Browser.steady() }),
         .Cancel => a.player_turn(.Cancel),

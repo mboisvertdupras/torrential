@@ -77,7 +77,7 @@ pub struct Remote {
     timer: Option<Timer> = .None
 }
 
-const FOCUSABLE: str = ":is(a[href], button:not(:disabled), input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), [tabindex]):not([tabindex^='-'])"
+const FOCUSABLE: str = ":is(a[href], button:not(:disabled), input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]):not([tabindex^='-'])"
 /// Fields that use Left and Right to move the caret or change a value.
 const SIDEWAYS: str = "input:not([type=radio]):not([type=checkbox]), textarea, [role=slider]"
 const TEXT: str = "input:not([type=radio]):not([type=checkbox]):not([type=range]), textarea"
@@ -212,6 +212,29 @@ fn first_in(scope: web.js.Val) -> Option<web.js.Val> needs { Page } {
     c.first(true)
 }
 
+/// Tab stays among the visible controls, or in the sheet while one is open.
+fn player_tab(ev: web.js.Val) needs { Page } {
+    let c = controls(web.js.find("#player"))
+    let reverse = ev.get("shiftKey").truthy()
+    let pick: Option<web.js.Val> = .None
+    let next = false
+    let target = ev.get("target")
+    for j in 0..c.spots.len() {
+        let i = if reverse { c.spots.len() - 1 - j } else { j }
+        if c.spots[i].is_away() { continue }
+        if c.pick(i) is .Some(button) {
+            if next { pick = .Some(button); break }
+            if pick.is_none() { pick = .Some(button) }
+            next = button.same(target)
+        }
+    }
+    if pick is .Some(button) {
+        swallow(ev)
+        focus_still(button)
+        reveal(button)
+    }
+}
+
 /// Where arrow keys move focus from the element with focus, or None when they do something else there: an open
 /// panel or dialog keeps focus to itself, the player seeks with them until one of its controls has focus, and
 /// menus and fields use their own.
@@ -243,6 +266,14 @@ fn App.remote_pressed(mut a: App, ev: web.js.Val) needs { Page } {
     if press.held { return }
     let from = active()
     if way_of(press.key) is .Some(way) {
+        if a.route.is_player() && !a.covered() && a.stage.panel == .Closed && from is .Some(f) {
+            if f.is("#player") { return }
+            if f.is(".p-line") && way == .Down {
+                swallow(ev)
+                focus_still(web.js.find(".p-play"))
+                return
+            }
+        }
         if from is .Some(f) {
             // Left and Right change seasons. Up and Down must still reach the episodes and Play.
             if f.is("select.season") && (way == .Left || way == .Right) { return }

@@ -12,14 +12,29 @@ const WHEEL_STEP: f64 = 60.0
 const HINT_MS: f64 = 12000.0
 const RESUMED_MS: f64 = 8000.0
 const SAVE_EVERY_MS: f64 = 5000.0
-const BEZEL_MS: f64 = 500.0
 const JUMP_MS: f64 = 900.0
 const NOTE_MS: f64 = 1400.0
-/// The spinner waits this long, so short seeks and quick refills do not flash it.
+/// The waiting notice waits this long, so short seeks and quick refills do not flash it.
 const PATIENCE_MS: f64 = 450.0
 /// With no bytes arriving for this long, the wait is on the swarm.
 const STARVED_MS: f64 = 8000.0
 const UP_NEXT_SECONDS: u64 = 10
+
+@derive(Copy, Eq)
+enum Credits { Before, Offer, Dismissed }
+
+fn credits(state: Credits, time: f64, duration: f64) -> Credits {
+    if duration <= 0.0 || time < duration - 40.0 || time >= duration { return .Before }
+    if state == .Dismissed { .Dismissed } else { .Offer }
+}
+
+test "the last forty seconds offer the next episode once, unless we seek back before them" {
+    assert credits(.Before, 140.0, 180.0) == .Offer
+    assert credits(.Dismissed, 179.0, 180.0) == .Dismissed
+    assert credits(.Dismissed, 139.0, 180.0) == .Before
+    assert credits(.Offer, 180.0, 180.0) == .Before
+}
+
 /// Going back from this early in a chapter goes to the one before it.
 const CHAPTER_GRACE: f64 = 3.0
 pub const SPEEDS: [f64; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
@@ -41,9 +56,9 @@ pub struct Seen {
     duration: Option<f64> = .None
 }
 
-/// The pages of the settings popover. `Subtitles` also opens straight from its own button.
+/// All choices open beside the picture or, on a phone, below it.
 @derive(Copy, Eq)
-pub enum Setting { Main, Subtitles, Languages, Versions, Style, Audio, Speed }
+pub enum Sheet { Closed, More, Tracks, Files, Sources, Keys, Cast }
 
 /// A line at the top: what changed and its new value. `level` draws a bar from 0 to 1.
 struct Note { text: str, level: Option<f64>, until: f64 }
@@ -76,6 +91,7 @@ pub enum StageMsg {
     Replay,
     Next,
     CountDown,
+    Dismiss,
     StayHere,
     Retry,
     /// The pointer over the player, on the controls, or off them.
@@ -93,12 +109,9 @@ pub enum StageMsg {
     AirPlay,
     FlipClock,
     Volume,
-    Menu(Setting),
-    Open(Setting),
-    MenuBack,
-    MenuClose,
-    MenuKey,
-    MenuShown,
+    Panel(Sheet),
+    PanelShown,
+    CloseSheet,
     Pick { key: str },
     Shift(f64),
     InSync,
@@ -107,17 +120,6 @@ pub enum StageMsg {
     Lift,
     Hear { stream: u32 },
     Speed(f64),
-    Files,
-    /// A panel's own row takes focus.
-    PanelShown,
-    CloseFiles,
-    Sources,
-    OpenSources,
-    CloseSources,
-    FocusSources,
-    CloseSheet,
-    /// A click inside a dialog, which the layer around it does not hear.
-    Inside,
     BarDown,
     BarMove,
     BarUp,
@@ -186,12 +188,11 @@ pub struct Stage {
     /// An online track made for another release can be early or late. This one's player says so.
     hint: str = ""
     hint_until: f64 = 0.0
-    /// The pages of the settings opened so far, the current one last.
-    menu: Vec<Setting> = []
-    files: bool = false
-    sources: bool = false
-    sources_were: bool = false
-    sheet: bool = false
+    panel: Sheet = .Closed
+    /// Retain the contents until the sheet slides out, even if it reverses halfway.
+    showing: Sheet = .Closed
+    closing: Option<f64> = .None
+    instant_until: f64 = 0.0
     stats: bool = false
     stats_until: f64 = 0.0
     /// The pointer rests on the controls, which keeps them shown.
@@ -200,8 +201,8 @@ pub struct Stage {
     awake_until: f64 = 0.0
     /// The timeline takes focus once it shows.
     focus_bar: bool = false
-    /// A symbol in the middle of the picture: when it was drawn, and whether it is Play.
-    bezel: Option<(f64, bool)> = .None
+    /// Back on a remote hides the controls even while paused.
+    dismissed: bool = false
     /// Seconds jumped, summed while jumps keep coming, on the side they went to.
     jump: Option<(f64, f64)> = .None
     note: Option<Note> = .None
@@ -211,8 +212,6 @@ pub struct Stage {
     mouse: bool = true
     wheel: f64 = 0.0
     fullscreen: bool = false
-    /// The click under way closed the list of TVs, and does nothing else to the picture.
-    cast_closed: bool = false
     /// The time the pointer is dragging the seek bar to.
     scrub: Option<f64> = .None
     /// Where the pointer is along the bar, from 0 to 1.
@@ -237,6 +236,7 @@ pub struct Stage {
     thumb: Thumbing = Thumbing {}
     /// Seconds to the next episode, or None when the person stays.
     left: Option<u64> = .None
+    credits: Credits = .Before
     ending: bool = false
     countdown: Option<Timer> = .None
     waits_from: Option<f64> = .None
@@ -376,6 +376,7 @@ fn App.stage_video(mut a: App, ev: web.js.Val) needs { Page } {
         "webkitbeginfullscreen" => a.native_begin(),
         "webkitendfullscreen" => a.native_over(),
         "play" => {
+            a.stage.needs_click = false
             a.stage.unsaved.resume()
             a.stage_remember(!hidden())
         }
@@ -462,14 +463,25 @@ pub fn App.stage_settle(mut a: App) needs { Page } {
         a.stage.ending = ending
         a.clear(a.stage.countdown)
         a.stage.left = .None
+        if ending && a.stage.panel != .Closed { a.panel(.Closed) }
         if ending && a.neighbor(true).is_some() {
             a.stage.left = .Some(UP_NEXT_SECONDS)
             a.stage.countdown = a.after(1000.0, a.on_stage(.CountDown))
         }
     }
-    // A remote goes back to the button that opened the list, once the bars it covered take focus again.
-    if a.stage.sources_were && !a.stage.sources && a.tv { a.then(a.on_stage(.FocusSources)) }
-    a.stage.sources_were = a.stage.sources
+    if a.cast_open() { a.stage.panel = .Cast }
+    else if a.stage.panel == .Cast { a.stage.panel = .Closed }
+    if a.stage.panel != .Closed {
+        if a.stage.showing != a.stage.panel || a.stage.closing.is_some() {
+            a.stage.showing = a.stage.panel
+            a.stage.closing = .None
+            a.then(a.on_stage(.PanelShown))
+        }
+    } else if a.stage.showing != .Closed && a.stage.closing.is_none() {
+        a.stage.closing = .Some(now + 300.0)
+        a.stage_wake()
+        a.then(a.on_stage(.PanelShown))
+    }
     a.player_watch()
 }
 
@@ -525,16 +537,19 @@ fn App.stage_note(mut a: App, text: str, level: Option<f64>) needs { Page } {
 
 fn App.stage_wake(mut a: App) needs { Page } {
     a.stage.awake_until = web.Browser.steady() + AWAKE_MS
-    if !a.stage.awake {
+    if !a.stage.awake || a.stage.dismissed {
         a.stage.awake = true
+        a.stage.dismissed = false
         a.quiet = false
     }
 }
 
 /// Every key shows the controls, also one that a menu or a remote's focus keeps to itself.
-pub fn App.stage_any_key(mut a: App) needs { Page } {
+pub fn App.stage_any_key(mut a: App, ev: web.js.Val) needs { Page } {
     a.quiet = true
-    if a.stage.on { a.stage_wake() }
+    if !a.stage.on { return }
+    a.stage.instant_until = web.Browser.steady() + 80.0
+    if !web.keys.Press.of(ev).is_back() { a.stage_wake() }
 }
 
 fn App.play(mut a: App) needs { Page } {
@@ -542,13 +557,11 @@ fn App.play(mut a: App) needs { Page } {
     if playing.exists() { let _ = a.slots.settle(playing, .Idle, .Idle) }
 }
 
-/// `shown` draws the play or pause symbol over the picture, for actions with no button under the pointer.
-fn App.toggle(mut a: App, shown: bool) needs { Page } {
+fn App.toggle(mut a: App) needs { Page } {
     let v = a.player.video
     let start = v.get("paused").truthy() || v.get("ended").truthy()
     if start { a.play() } else { let _ = v.call("pause", []) }
-    if shown { a.stage.bezel = .Some((web.Browser.steady(), start)) }
-    a.quiet = !shown
+    a.stage_wake()
 }
 
 fn App.landing(a: App, time: f64) -> f64 {
@@ -671,21 +684,14 @@ fn App.stage_hear(mut a: App, i: u64) needs { Page } {
     a.stage_note(web.text.glue(["Audio: ", audio_label(track)]), .None)
 }
 
-/// Closes the settings. Focus in them goes back to the button that opened them.
-fn App.menu_close(mut a: App) needs { Page } {
-    let root = a.player.parts[Part.Frame.at()].call("querySelector", [web.js.text("[data-menu-root]")])
-    let within = root.call("contains", [web.js.document().get("activeElement")]).truthy()
-    let opener = root.call("querySelector", [web.js.text("[aria-expanded=true]")])
-    a.stage.menu = []
-    if within && opener.exists() { let _ = opener.call("focus", []) }
+fn App.panel(mut a: App, which: Sheet) needs { Page } {
+    if which == .Sources { a.player.listed = true }
+    if a.cast_open() { a.picker_shut() }
+    a.stage.panel = if a.stage.panel == which { .Closed } else { which }
     a.quiet = false
 }
 
-fn App.sources_open(mut a: App) needs { Page } {
-    a.stage.menu = []
-    a.player.listed = true
-    a.stage.sources = true
-}
+pub fn App.cast_open(a: App) -> bool { a.picker.key == "player" }
 
 /// What N and P say when nothing plays after or before.
 fn App.no_neighbor(a: App, next: bool) -> str {
@@ -701,7 +707,7 @@ fn App.stage_run(mut a: App, c: web.keys.Command) needs { Page } {
     let v = a.player.video
     a.quiet = false
     match c {
-        .Toggle => a.toggle(true),
+        .Toggle => a.toggle(),
         .SeekBy(seconds) => a.seek_by(seconds),
         .SeekTo(fraction) => if a.stage.length() is .Some(d) && d > 0.0 {
             a.seek_to(d * fraction)
@@ -751,27 +757,20 @@ fn App.stage_run(mut a: App, c: web.keys.Command) needs { Page } {
         }
         .Sources => if a.player_kind() is .Torrent {
             a.stage_note("Only films and episodes have other sources", .None)
-        } else if a.stage.sources {
-            a.stage.sources = false
-        } else {
-            a.sources_open()
-        },
+        } else { a.panel(.Sources) },
         .Stats => a.stage.stats = !a.stage.stats,
-        .Shortcuts => a.stage.sheet = !a.stage.sheet,
+        .Shortcuts => a.panel(.Keys),
         .Controls => {
             a.stage_wake()
             a.stage.focus_bar = true
         }
-        .Leave => if a.stage.sheet {
-            a.stage.sheet = false
-        } else if !a.stage.menu.is_empty() {
-            a.menu_close()
-        } else if a.stage.files {
-            a.stage.files = false
-        } else if a.stage.sources {
-            a.stage.sources = false
+        .Leave => if a.stage.panel != .Closed {
+            a.panel(.Closed)
         } else if a.player.switching.under_way() {
             a.player_turn(.Cancel)
+        } else if a.tv && !a.covered() && a.controls_shown() {
+            a.stage.dismissed = true
+            focus_still(web.js.find("#player"))
         } else {
             a.player_back()
         },
@@ -779,17 +778,16 @@ fn App.stage_run(mut a: App, c: web.keys.Command) needs { Page } {
 }
 
 pub fn App.stage_key(mut a: App, ev: web.js.Val) needs { Page } {
+    if a.stage.panel != .Closed && way_of(ev.get("key").to_text()).is_some() {
+        a.remote_pressed(ev)
+        return
+    }
     if web.keys.command(web.keys.Press.of(ev)) is .Some(c) {
-        // The shortcut sheet is a dialog: under it, only the keys that close it act.
-        if a.stage.sheet && !(c is .Leave | .Shortcuts) { return }
+        if a.stage.panel != .Closed && !(c is .Leave | .Shortcuts | .Sources) { return }
         let _ = ev.call("preventDefault", [])
         a.stage_run(c)
     }
 }
-
-/// Whether something is open over the picture, which a click on it closes.
-fn App.stage_covered(a: App) -> bool { !a.stage.menu.is_empty() || a.stage.files || a.stage.sources || a.cast_open() || a.stage.cast_closed }
-pub fn App.cast_open(a: App) -> bool { a.picker.key == "player" }
 
 /// Touch: a tap shows or hides the controls, and a second tap soon after seeks on the side it lands.
 fn App.stage_tap(mut a: App, ev: web.js.Val) needs { Page } {
@@ -809,19 +807,11 @@ fn App.stage_tap(mut a: App, ev: web.js.Val) needs { Page } {
         return
     }
     a.stage_wake()
-    if side < 0.35 { a.seek_by(-10.0) } else if side > 0.65 { a.seek_by(10.0) } else { a.toggle(true) }
+    if side < 0.35 { a.seek_by(-10.0) } else if side > 0.65 { a.seek_by(10.0) } else { a.toggle() }
 }
 
 /// A click plays or pauses, and a double click is fullscreen.
 fn App.stage_click(mut a: App, count: u64) needs { Page } {
-    if a.stage_covered() {
-        if count == 1 {
-            a.menu_close()
-            a.stage.files = false
-            a.stage.sources = false
-        }
-        return
-    }
     if !a.stage.mouse { return }
     let waited = a.stage.click.is_some()
     a.clear(a.stage.click)
@@ -830,7 +820,7 @@ fn App.stage_click(mut a: App, count: u64) needs { Page } {
         a.stage.click = a.after(DOUBLE_MS, a.on_stage(.Single))
     } else if count == 2 {
         // The first click already played or paused if the second came late. Put that back.
-        if !waited { a.toggle(false) }
+        if !waited { a.toggle() }
         a.fill_screen()
     }
 }
@@ -841,7 +831,12 @@ fn App.stage_frame(mut a: App, now: f64) needs { Page } {
     let v = a.player.video
     if !v.exists() { return }
     let own = playhead(v)
-    a.bar_frame(a.stage.scrub ?? own)
+    if a.controls_shown() { a.bar_frame(a.stage.scrub ?? own) }
+    let next = credits(a.stage.credits, own, a.stage.length() ?? 0.0)
+    if next != a.stage.credits {
+        a.stage.credits = next
+        a.quiet = false
+    }
     let chapter = a.stage.media.chapters.find_index { c => c.start <= own && own < c.end }
     if chapter != a.stage.chapter {
         a.stage.chapter = chapter
@@ -861,8 +856,13 @@ fn App.stage_frame(mut a: App, now: f64) needs { Page } {
         a.stage.awake = false
         over = true
     }
-    if a.stage.bezel is .Some(b) && now >= b.0 + BEZEL_MS {
-        a.stage.bezel = .None
+    if a.stage.closing is .Some(until) && now >= until {
+        a.stage.showing = .Closed
+        a.stage.closing = .None
+        over = true
+    }
+    if a.stage.instant_until > 0.0 && now >= a.stage.instant_until {
+        a.stage.instant_until = 0.0
         over = true
     }
     if a.stage.jump is .Some(j) && now >= j.1 {
@@ -911,6 +911,7 @@ pub fn App.stage_heard(mut a: App, move m: StageMsg, ev: web.js.Val, reply: web.
             match part {
                 .Video => {
                     a.player.video = a.player.parts[i]
+                    a.player.parts[Part.Frame.at()] = ev.get("parentElement").keep()
                     let _ = a.stage_seen("")
                 }
                 .Bar | .Played | .Thumb | .Buffered => {
@@ -943,7 +944,7 @@ pub fn App.stage_heard(mut a: App, move m: StageMsg, ev: web.js.Val, reply: web.
         .Played => a.stage.needs_click = false,
         .Refused => a.stage.needs_click = ev.get("name").to_text() == "NotAllowedError",
         .Do(c) => a.stage_run(c),
-        .Start => a.toggle(false),
+        .Start => a.toggle(),
         .Replay => {
             a.quiet = true
             a.seek_to(0.0)
@@ -954,6 +955,7 @@ pub fn App.stage_heard(mut a: App, move m: StageMsg, ev: web.js.Val, reply: web.
             a.stage.left = .Some(left - 1)
             if left == 1 { a.stage_next() } else { a.stage.countdown = a.after(1000.0, a.on_stage(.CountDown)) }
         },
+        .Dismiss => a.stage.credits = .Dismissed,
         .StayHere => {
             a.clear(a.stage.countdown)
             a.stage.left = .None
@@ -961,7 +963,7 @@ pub fn App.stage_heard(mut a: App, move m: StageMsg, ev: web.js.Val, reply: web.
         .Retry => a.stage.attempt += 1,
         .Wake => {
             a.quiet = true
-            if is_mouse(ev) { a.stage_wake() }
+            if is_mouse(ev) || ev.get("type").to_text() == "pointerdown" { a.stage_wake() }
         }
         .OnControls => a.stage.on_controls = is_mouse(ev),
         .OffControls => a.stage.on_controls = false,
@@ -973,7 +975,7 @@ pub fn App.stage_heard(mut a: App, move m: StageMsg, ev: web.js.Val, reply: web.
         .Clicked => a.stage_click(ev.get_number("detail").to_u64()),
         .Single => {
             a.stage.click = .None
-            a.toggle(true)
+            a.toggle()
         }
         .Wheel => {
             a.quiet = true
@@ -1004,14 +1006,11 @@ pub fn App.stage_heard(mut a: App, move m: StageMsg, ev: web.js.Val, reply: web.
             web.storage.save_preferences(p)
         }
         .Volume => a.set_volume(value_of(ev)),
-        .Menu(page) => a.stage.menu = if !a.stage.menu.is_empty() && a.stage.menu[0] == page { [] } else { [page] },
-        .Open(page) => a.stage.menu.push(page),
-        .MenuBack => { let _ = a.stage.menu.try_pop() }
-        .MenuClose => a.menu_close(),
-        .MenuKey => a.menu_key(ev),
-        .MenuShown => {
+        .Panel(which) => a.panel(which),
+        .CloseSheet => a.panel(.Closed),
+        .PanelShown => {
             a.quiet = true
-            menu_focus(ev)
+            a.panel_focus()
         }
         .Pick { key } => a.stage.subtitles.choose(key),
         .Shift(seconds) => a.stage_shift(a.stage.offset + seconds),
@@ -1030,24 +1029,6 @@ pub fn App.stage_heard(mut a: App, move m: StageMsg, ev: web.js.Val, reply: web.
         }
         .Hear { stream } => if (a.stage.media.audio.find_index { t => t.stream == stream }) is .Some(i) { a.stage_hear(i) },
         .Speed(speed) => a.set_speed(speed),
-        .Files => a.stage.files = !a.stage.files,
-        .PanelShown => {
-            a.quiet = true
-            let _ = ev.call("focus", [])
-        }
-        .CloseFiles => a.stage.files = false,
-        .Sources => if a.stage.sources { a.stage.sources = false } else { a.sources_open() },
-        .OpenSources => a.sources_open(),
-        .CloseSources => a.stage.sources = false,
-        .FocusSources => {
-            a.quiet = true
-            let _ = a.player.parts[Part.Frame.at()].call("querySelector", [web.js.text("[data-sources]")]).call("focus", [])
-        }
-        .CloseSheet => a.stage.sheet = false,
-        .Inside => {
-            a.quiet = true
-            let _ = ev.call("stopPropagation", [])
-        }
         .BarDown => a.bar_down(ev),
         .BarMove => a.bar_move(ev),
         .BarUp => a.bar_up(ev),

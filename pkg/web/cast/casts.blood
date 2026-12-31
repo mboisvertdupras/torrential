@@ -213,16 +213,16 @@ pub fn cast_button(a: App, look: Place, key: str, label: [u8], move start: web.a
     let toggle: Msg = .Cast(.Toggle { key: key.clone(), look, start })
     let popup: Vec<web.dom.Attr> = [set("aria-haspopup", "dialog"), set("aria-expanded", word(open))]
     let shown = match look {
-        .Page => press("quiet", move toggle, popup, [svg("24l:M5 5h14q2 0 2 2v8q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M8 21h8", "glyph"), say("span", "", label)]),
-        .Player => control(label, web.icon.TV_20, "", move toggle, popup),
+        .Page => press("quiet", move toggle, popup, [svg(TV_ICON, "glyph"), say("span", "", label)]),
+        .Player => player_button(label, TV_ICON, "p-tv", move toggle).with(set("aria-haspopup", "dialog")).with(set("aria-expanded", word(open))),
         .Row => {
             popup.push(set("aria-label", label))
             popup.push(set("title", "Play on TV"))
             press("flex size-10 shrink-0 items-center justify-center rounded-full text-pencil hover:bg-white/10 hover:text-ink aria-expanded:bg-white/10 aria-expanded:text-ink pointer-coarse:size-11", move toggle, popup, [svg(web.icon.TV_20, "size-5 fill-current")])
         }
     }
-    let here = open && (look == Place.Player || a.title.open || !web.js.media(NARROW))
-    el("div", if look == Place.Player { "sm:relative" } else { "relative" }, [set("data-menu-root", "true"), on("keydown", .Cast(.Pressed))], [
+    let here = open && look != Place.Player && (a.title.open || !web.js.media(NARROW))
+    el("div", "relative", [set("data-menu-root", "true"), on("keydown", .Cast(.Pressed))], [
         shown, if here { picker_view(a) } else { none() },
     ])
 }
@@ -240,13 +240,12 @@ fn picker_view(a: App) -> web.dom.Node needs { Page } {
     let place = match p.look {
         .Page => "top-full left-0 mt-2 $SHEET",
         .Row => "top-full right-0 mt-2 $SHEET",
-        // In the player on a phone, the list hangs from the whole bar of controls, as the button is too near the left edge for its width.
-        .Player => "right-(--edge-right) bottom-full mb-2 sm:right-0",
+        .Player => "",
     }
     let looking = p.looking is .Now
     let kids: Vec<web.dom.Node> = [
         div("flex items-center justify-between gap-2 px-2.5 pt-1.5 pb-1", [
-            say("h2", "text-sm font-medium text-ink", "Play on TV"),
+            say("h2", "text-sm font-medium text-ink", if a.route.is_player() { "Available TVs" } else { "Play on TV" }),
             press("flex size-7 items-center justify-center rounded-full text-soft hover:bg-white/10 hover:text-ink disabled:opacity-50", .Cast(.Again), [
                 set("aria-label", "Look for TVs again"), set("title", "Look for TVs again"), disabled(looking),
             ], [if looking { spinner("size-3.5") } else { svg(web.icon.ARROW_PATH_20, "size-4 fill-current") }]),
@@ -275,6 +274,7 @@ fn picker_view(a: App) -> web.dom.Node needs { Page } {
             hint_of(error, "text-xs text-pretty text-pencil"),
         ]).keyed("error"))
     }
+    if a.route.is_player() { return div("p-tvs", kids) }
     el("div", web.text.glue(["absolute z-30 flex w-72 max-w-[calc(100vw-2rem)] animate-pop flex-col gap-1 rounded-xl bg-raised p-1.5 shadow-xl inset-ring inset-ring-white/10 motion-reduce:animate-none ", place]), [
         set("role", "dialog"), set("aria-label", "Play on TV"), set("data-overlay", ""),
     ], kids)

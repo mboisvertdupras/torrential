@@ -5,28 +5,36 @@ namespace web
 @derive(Copy, Eq, Show)
 struct Did { left: u64, cancelled: u64 }
 
-/// Presses a key on the player's page: on what it shows until the video starts, or when `on`, on the video.
-fn pressed(key: str, code: f64, meta: bool, on: bool) -> Did needs { Page, web.js.FakeBrowser } {
+/// Presses the remote's Back key on the player's page.
+priv fn pressed(code: f64, on: bool, times: u64) -> Did needs { Page, web.js.FakeBrowser } {
     let state = web.js.object([("inApp", web.js.TRUE)])
     web.js.GLOBAL.set("history", web.js.object([("state", state)]))
     let event = web.js.object([
-        ("key", web.js.text(key)), ("code", web.js.text("")), ("keyCode", web.js.num(code)), ("metaKey", web.js.bool(meta)), ("target", web.js.object([])),
+        ("key", web.js.text("Unidentified")), ("code", web.js.text("")), ("keyCode", web.js.num(code)), ("target", web.js.object([])),
     ])
     let a = App {
         page: web.dom.mount(web.js.UNDEFINED), sheets: web.dom.mount(web.js.UNDEFINED), slots: web.dom.Slots.new(), net: web.net.Net.new(),
-        tv: false, draft: 0, local: true, href: "", route: .Watch { target: "a", file: .None },
+        tv: true, draft: 0, local: true, href: "", route: .Watch { target: "a", file: .None },
     }
-    a.stage.on = on
-    a.player_key(event)
+    if on {
+        a.player.video = web.js.object([])
+        a.stage = Stage { on: true, awake: false, plan: .Direct, seen: Seen { started: true, waiting: false } }
+    }
+    for _ in 0..times { a.player_key(event) }
     let calls = web.js.FakeBrowser.calls()
     Did { left: calls.count { c => c == "back" }, cancelled: calls.count { c => c == "preventDefault" } }
 }
 
-fn pressed_with(key: str, code: f64, meta: bool, on: bool) -> Did {
+priv fn back(code: f64, on: bool, times: u64) -> Did {
     let draft = web.dom.Drafts.of(std.hot.box_new(web.dom.Draft {}))
-    provide { web.js.Js.Fake, Browser.Fixed, web.dom.Pen.Live(draft) } { pressed(key, code, meta, on) }
+    provide { web.js.Js.Fake, Browser.Fixed, web.dom.Pen.Live(draft) } { pressed(code, on, times) }
 }
 
 test "Back on an LG remote leaves the starting player once and keeps the TV browser from going back as well" {
-    assert pressed_with("Unidentified", 461.0, false, false) == Did { left: 1, cancelled: 1 }
+    assert back(461.0, false, 1) == Did { left: 1, cancelled: 1 }
+}
+
+test "Back on a TV hides the controls even while paused, then leaves on the next press" {
+    assert back(10009.0, true, 1) == Did { left: 0, cancelled: 1 }
+    assert back(10009.0, true, 2) == Did { left: 1, cancelled: 2 }
 }
