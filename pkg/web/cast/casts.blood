@@ -213,7 +213,7 @@ pub fn cast_button(a: App, look: Place, key: str, label: [u8], move start: web.a
     let toggle: Msg = .Cast(.Toggle { key: key.clone(), look, start })
     let popup: Vec<web.dom.Attr> = [set("aria-haspopup", "dialog"), set("aria-expanded", word(open))]
     let shown = match look {
-        .Page => press(button_class(.Secondary, .Large), move toggle, popup, [svg(web.icon.TV_20, "size-4 fill-soft"), txt(label)]),
+        .Page => press("quiet", move toggle, popup, [svg("24l:M5 5h14q2 0 2 2v8q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M8 21h8", "glyph"), say("span", "", label)]),
         .Player => control(label, web.icon.TV_20, "", move toggle, popup),
         .Row => {
             popup.push(set("aria-label", label))
@@ -221,7 +221,7 @@ pub fn cast_button(a: App, look: Place, key: str, label: [u8], move start: web.a
             press("flex size-10 shrink-0 items-center justify-center rounded-full text-pencil hover:bg-white/10 hover:text-ink aria-expanded:bg-white/10 aria-expanded:text-ink pointer-coarse:size-11", move toggle, popup, [svg(web.icon.TV_20, "size-5 fill-current")])
         }
     }
-    let here = open && (look == Place.Player || !web.js.media(NARROW))
+    let here = open && (look == Place.Player || a.title.open || !web.js.media(NARROW))
     el("div", if look == Place.Player { "sm:relative" } else { "relative" }, [set("data-menu-root", "true"), on("keydown", .Cast(.Pressed))], [
         shown, if here { picker_view(a) } else { none() },
     ])
@@ -231,7 +231,7 @@ pub fn cast_button(a: App, look: Place, key: str, label: [u8], move start: web.a
 /// would sit under the bar of casts.
 fn picker_sheet(a: App) -> Vec<web.dom.Node> needs { Page } {
     let p = a.picker
-    if p.key.is_empty() || p.look == Place.Player || !web.js.media(NARROW) || !p.root.get("isConnected").truthy() { return [] }
+    if p.key.is_empty() || p.look == Place.Player || a.title.open || !web.js.media(NARROW) || !p.root.get("isConnected").truthy() { return [] }
     [picker_view(a).with(on("keydown", .Cast(.Pressed)))]
 }
 

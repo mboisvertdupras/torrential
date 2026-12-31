@@ -1,0 +1,264 @@
+/// What the home page and a title share.
+namespace web
+
+fn App.backdrop(mut a: App) needs { Page } {
+    if a.route.is_player() {
+        if !a.background.is_empty() {
+            a.background = ""
+            let _ = web.js.GLOBAL.get("artwork").call("show", [web.js.text("")])
+        }
+        return
+    }
+    let stage = web.js.GLOBAL.get("artwork")
+    let lens = if a.home.open { 1.0 } else if a.route is .Home { .. } | .Title { .. } { 0.0 } else { 0.6 }
+    let id = a.title_id()
+    let src = match a.kept.pages.get(id) {
+        .Some(page) => if page.details.art.background { web.api.art_url(id, .Background) }
+            else if page.details.art.poster { web.api.art_url(id, .Poster) } else { "" },
+        .None => if a.kept.error.is_some() { "" } else { a.background.clone() },
+    }
+    if src != a.background {
+        a.background = src
+        let _ = stage.call("show", [web.js.text(if a.background.is_empty() { "" } else { "${a.background}&optional=1" })])
+    }
+    if a.lens != lens || a.moving {
+        a.lens = lens
+        let _ = stage.call("blur", [web.js.num(lens), web.js.bool(a.moving)])
+    }
+}
+
+/// Take the page's place once when following a link, never on scroll.
+fn remember_place(a: App) needs { Page } {
+    let state = history().get("state")
+    if !state.exists() { state = web.js.object([]) }
+    state.set("y", web.js.GLOBAL.get("scrollY"))
+    let rows = web.js.document().call("querySelectorAll", [web.js.text(".track")])
+    for i in 0..rows.get_number("length").to_u64() { state.set("row$i", rows.at(i).get("scrollLeft")) }
+    let scope = if a.home.open { "#search" } else { "main" }
+    let controls = web.js.document().call("querySelectorAll", [web.js.text("$scope :is($FOCUSABLE)")])
+    let focus = web.js.document().get("activeElement")
+    let at = web.js.GLOBAL.get("Array").get("prototype").get("indexOf").call("call", [controls, focus])
+    state.set("focus", at)
+    if a.home.open {
+        state.set_text("search", a.home.words)
+        state.set("top", web.js.find("#search").get("scrollTop"))
+    }
+    let _ = history().call("replaceState", [state, web.js.text("")])
+}
+
+fn restore_place(a: App) needs { Page } {
+    let state = history().get("state")
+    let back = state.get("y").exists()
+    let rows = web.js.document().call("querySelectorAll", [web.js.text(".track")])
+    if back {
+        for i in 0..rows.get_number("length").to_u64() {
+            if state.get("row$i").exists() { rows.at(i).set("scrollLeft", state.get("row$i")) }
+        }
+    }
+    let _ = web.js.GLOBAL.call("scrollTo", [web.js.num(0.0), if back { state.get("y") } else { web.js.num(0.0) }])
+    if a.route.is_player() || a.home.open || a.title.open { return }
+    let controls = web.js.document().call("querySelectorAll", [web.js.text("main :is($FOCUSABLE)")])
+    let at = if back && state.get_number("focus") >= 0.0 { state.get_number("focus").to_u64() } else { 0 }
+    let target = controls.at(at)
+    if target.exists() { focus_still(target) }
+    else if active() is .Some(f) && f.within("#top") { let _ = f.call("blur", []) }
+}
+
+struct Popular {
+    films: Vec<core.TitleCard> = []
+    series: Vec<core.TitleCard> = []
+    offline: bool = false
+}
+
+impl web.wire.Wire for Popular {
+    fn of(mut r: web.wire.Reader, v: u32) -> Popular {
+        Popular {
+            films: web.wire.need(mut r, v, "films"), series: web.wire.need(mut r, v, "series"),
+            offline: web.wire.maybe<bool>(mut r, v, "offline") ?? false,
+        }
+    }
+}
+
+@derive(Copy)
+pub enum CinemaMsg {
+    Wheel,
+    Slide { ahead: bool },
+    Logo,
+    Missing,
+    Open,
+}
+
+fn App.cinema_heard(mut a: App, m: CinemaMsg, ev: web.js.Val) needs { Page } {
+    a.quiet = true
+    match m {
+        .Wheel => {
+            // Native horizontal scrolling eats even a slight drift to one side on the way down the page.
+            let x = ev.get_number("deltaX")
+            if ev.get("ctrlKey").truthy() || std.f64.abs(x) <= std.f64.abs(ev.get_number("deltaY")) { return }
+            let track = ev.get("currentTarget")
+            if computed(track, "overflowX") != "hidden" { return }
+            if ev.get("cancelable").truthy() { let _ = ev.call("preventDefault", []) }
+            track.set("scrollLeft", web.js.num(track.get_number("scrollLeft") + if ev.get("deltaMode").truthy() { x * 32.0 } else { x }))
+        }
+        .Slide { ahead } => {
+            let row = ev.get("currentTarget").call("closest", [web.js.text(".row")])
+            let track = row.call("querySelector", [web.js.text(".track")])
+            let cards = track.get("children")
+            if cards.get_number("length") < 2.0 { return }
+            let step = cards.at(1).get_number("offsetLeft") - cards.at(0).get_number("offsetLeft")
+            if step <= 0.0 { return }
+            let n = std.f64.max(1.0, std.f64.floor(track.get_number("clientWidth") / step) - 1.0)
+            let left = (std.f64.round(track.get_number("scrollLeft") / step) + if ahead { n } else { -n }) * step
+            let _ = track.call("scrollTo", [web.js.object([("left", web.js.num(left)), ("behavior", scrolling())])])
+        }
+        .Logo => {
+            let img = ev.get("currentTarget")
+            if img.get_number("naturalWidth") < 2.0 { img.set("hidden", web.js.TRUE); return }
+            let canvas = web.js.document().call("createElement", [web.js.text("canvas")])
+            let (w, h, zero) = (web.js.num(64.0), web.js.num(32.0), web.js.num(0.0))
+            canvas.set("width", w)
+            canvas.set("height", h)
+            let ctx = canvas.call("getContext", [web.js.text("2d")])
+            let _ = ctx.call("drawImage", [img, zero, zero, w, h])
+            let pixels = ctx.call("getImageData", [zero, zero, w, h]).get("data")
+            if pixels.exists() && dark_ink(pixels.to_bytes()) { img.set_attribute("data-dark", "") }
+            img.set_attribute("data-ready", "")
+        }
+        // Pictures can arrive by the dozen as a row scrolls. None needs a new drawing of the page.
+        .Missing => ev.get("currentTarget").set("hidden", web.js.TRUE),
+        .Open => {
+            let _ = ev.call("showModal", [])
+            let state = history().get("state")
+            if ev.is("#search") && state.get("search").exists() {
+                ev.set("scrollTop", state.get("top"))
+                if state.get_number("focus") >= 0.0 {
+                    let target = ev.call("querySelectorAll", [web.js.text(FOCUSABLE)]).at(state.get_number("focus").to_u64())
+                    if target.exists() { focus_still(target) }
+                }
+                state.set("search", web.js.NULL)
+                let _ = history().call("replaceState", [state, web.js.text("")])
+            }
+        }
+    }
+}
+
+fn scrolling() -> web.js.Val needs { Page } {
+    web.js.text(if web.js.media("(prefers-reduced-motion: reduce)") { "auto" } else { "smooth" })
+}
+
+/// A logo in dark ink disappears over the shade. One with bright parts, such as an eclipse, is drawn to be read as it is.
+fn dark_ink(pixels: [u8]) -> bool {
+    let (sum, n, bright) = (0u64, 0u64, 0u64)
+    for i in 0..pixels.len / 4 {
+        let at = i * 4
+        if pixels[at + 3] <= 128 { continue }
+        let v = std.num.max(pixels[at], std.num.max(pixels[at + 1], pixels[at + 2]))
+        sum += v.to_u64()
+        n += 1
+        if v > 180 { bright += 1 }
+    }
+    n > 0 && sum < 145 * n && bright * 25 < n
+}
+
+test "only the ink of a dark logo is lightened" {
+    assert dark_ink([0, 0, 0, 255, 255, 255, 255, 0])
+    assert !dark_ink([0, 0, 0, 255, 240, 210, 0, 255])
+    assert !dark_ink([0, 0, 0, 0])
+}
+
+fn artwork(src: str, classes: str, name: str) -> web.dom.Node needs { Page } {
+    let logo = classes == "logo" || classes == "mini-logo"
+    el("img", classes, [
+        set("alt", name), set_if(classes != "logo", "loading", "lazy"), set("decoding", "async"),
+        if logo { on("load", .Cinema(.Logo)) } else { web.dom.NO },
+        on("error", .Cinema(.Missing)), set("src", "$src&optional=1"),
+    ], []).keyed(src)
+}
+
+fn progress(at: f64, duration: f64) -> web.dom.Node needs { Page } {
+    if duration <= 0.0 || at <= 0.0 { return none() }
+    let done = web.text.number(std.f64.min(1.0, at / duration))
+    box("i", "done", [el("i", "", [style("transform", "scaleX($done)")], [])])
+}
+
+fn poster(c: core.TitleCard) -> web.dom.Node needs { Page } {
+    let id = c.id.text()
+    link(web.route.title(id, .None, .None), "card poster", [set("data-id", id)], [
+        box("span", "pic", [artwork(web.api.art_url(id, .Poster), "", ""), el("span", "standby", [set("aria-hidden", "true")], [txt(c.name)])]),
+        say("span", "name", c.name),
+        say("span", "sub", match c.year { .Some(y) => "$y", .None => "" }),
+    ]).keyed(id)
+}
+
+fn arrow(name: str, ahead: bool) -> web.dom.Node needs { Page } {
+    let way = if ahead { "on" } else { "back" }
+    press("", .Cinema(.Slide { ahead }), [set("aria-label", "Scroll $name $way"), set("tabindex", "-1")], [
+        svg(if ahead { "24l:m10 6 6 6-6 6" } else { "24l:m14 6-6 6 6 6" }, "glyph"),
+    ])
+}
+
+fn row(name: str, cards: Vec<web.dom.Node>, extra: web.dom.Node, key: str) -> web.dom.Node needs { Page } {
+    if cards.is_empty() { return none() }
+    el("section", "row", [set("aria-label", name)], [
+        box("header", "", [
+            say("h2", "", name), extra,
+            box("span", "arrows", [arrow(name, false), arrow(name, true)]),
+        ]),
+        el("div", "track", [on("wheel", .Cinema(.Wheel))], cards).keyed(key),
+    ]).keyed(name)
+}
+
+fn facts(d: core.TitleDetails) -> web.dom.Node needs { Page } {
+    let shown: Vec<web.dom.Node> = []
+    if d.card.year is .Some(y) { shown.push(say("span", "", "$y")) }
+    if d.card.kind == .Series {
+        let n = d.seasons.count { s => s.number > 0 }
+        if n > 0 { shown.push(say("span", "", web.format.count(n, "season"))) }
+    } else if d.runtime_min is .Some(m) && m > 0 {
+        shown.push(say("span", "", web.format.minutes(m.to_f64())))
+    }
+    if !d.genres.is_empty() { shown.push(say("span", "", core.text.join(d.genres.slice(0, std.num.min(2, d.genres.len())), ", "))) }
+    if d.card.rating is .Some(r) { shown.push(box("span", "", [say("b", "", web.text.fixed(r, 1)), txt(" IMDb")])) }
+    box("p", "facts", shown)
+}
+
+fn hero(a: App, page: core.TitlePage, home: bool) -> web.dom.Node needs { Page } {
+    let d = page.details
+    let id = d.card.id.text()
+    let actions: Vec<web.dom.Node> = []
+    if page.play_target is .Some(next) {
+        let label = play_label(next.video.episode, next.resume_at.is_some())
+        let source: Option<str> = if home { .None } else { a.title.pin() }
+        actions.push(link(web.route.play(next.video.text(), source), "main", [], [
+            svg("24:M7 4.6v14.8c0 .9 1 1.5 1.8 1l11.8-7.4c.7-.5.7-1.5 0-2L8.8 3.6C8 3.1 7 3.7 7 4.6Z", "glyph"), say("span", "", label),
+        ]))
+        if !home { actions.push(cast_button(a, .Page, "page", "Play on TV", web.api.CastStart { video: .Some(next.video.text()), source })) }
+    } else {
+        actions.push(say("span", "unaired", "No episode has aired yet."))
+    }
+    if home { actions.push(link(web.route.title(id, .None, .None), "quiet", [], [txt("Details")])) }
+    actions.push(press("round", .Title(.Save), [set("aria-pressed", word(page.saved)), set("aria-label", "Save ${d.card.name}")], [
+        svg("24l:M12 5v14|M5 12h14", "glyph"),
+    ]))
+    div("hero", [
+        div("hero-copy", [
+            el("h1", "", [set("tabindex", "-1")], [
+                if d.art.logo { artwork(web.api.art_url(id, .Logo), "logo", d.card.name) } else { none() },
+                say("span", "logo-text", d.card.name),
+            ]),
+            facts(d), say("p", "about", d.synopsis ?? ""),
+        ]).keyed(id),
+        div("actions", actions),
+        if home { none() } else { fine(a, d) },
+    ])
+}
+
+fn play_label(episode: Option<core.Episode>, resume: bool) -> str {
+    let verb = if resume { "Resume" } else { "Play" }
+    match episode { .Some(e) => "$verb ${web.words.episode_code(e)}", .None => verb }
+}
+
+test "the play button names the episode it resumes, including a special" {
+    assert play_label(.None, false) == "Play"
+    assert play_label(.Some(core.Episode { season: 0, episode: 2 }), true) == "Resume S0 E2"
+}

@@ -231,8 +231,7 @@ pub fn download_row(a: App, i: u64) -> web.dom.Node needs { Page } {
 }
 
 fn downloads_view(a: App) -> web.dom.Node needs { Page } {
-    div("mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16", [
-        header(a, .Downloads),
+    div("utility-page mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16", [
         box("main", "flex flex-col gap-2 pt-[min(8vh,--spacing(16))]", [
             div("flex items-baseline justify-between gap-4", [
                 say("h1", "text-lg font-medium text-ink", "Downloads"),

@@ -62,6 +62,7 @@ pub fn App.field_leave(mut a: App) needs { Page } {
 
 fn App.commit(mut a: App, words: str) needs { Page } {
     a.field.committed = words.clone()
+    if a.home.open && !(a.route is .Home { .. }) { a.home_look(words); return }
     let to = match a.route { .Torrents { everything, .. } => web.route.torrents(words, everything), _ => web.route.home(words) }
     navigate(mut a, to, true)
     a.field_waits()
@@ -82,7 +83,7 @@ pub fn App.field_heard(mut a: App, m: FieldMsg, ev: web.js.Val) needs { Page } {
         .Pressed => {
             let key = ev.get("key").to_text()
             let words = web.text.trim(a.field.text)
-            if key == "Escape" && !a.field.text.is_empty() {
+            if key == "Escape" && !a.home.open && !a.field.text.is_empty() {
                 let _ = ev.call("preventDefault", [])
                 a.field.text = ""
                 a.commit("")
@@ -95,7 +96,7 @@ pub fn App.field_heard(mut a: App, m: FieldMsg, ev: web.js.Val) needs { Page } {
                 a.commit(words)
             } else {
                 a.quiet = true
-                if a.route is .Home { .. } { a.home_key(key, ev) }
+                if a.home.open { a.home_key(key, ev) }
             }
         }
     }

@@ -56,7 +56,11 @@ fn App.link_is(mut a: App, now: Link) needs { Page } {
     if was == Link.Lost { a.notice_mounted() }
     if now == Link.Live { a.notice_ask() }
     // What there is to watch is asked for again when the engine comes back.
-    if (was == Link.Live || now == Link.Live) && a.home.shelf_shown && a.route is .Home { .. } { a.shelf_ask() }
+    if was == Link.Lost && now == Link.Live && a.route is .Home { .. } {
+        a.shelf_ask()
+        a.popular_ask()
+        if !a.home.selected.is_empty() { a.select_title(a.home.selected.clone()) }
+    }
 }
 
 fn newest_first(mut jobs: Vec<core.Job>) {
