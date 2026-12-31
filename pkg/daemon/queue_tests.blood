@@ -36,8 +36,11 @@ fn queue_order(root: str, swarm: daemon.fake.Swarm) needs { Served } fails { cor
     serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try {
         let _ = ctx.edit("add", TWO)?
         let _ = ctx.all_are(["downloading"])
+        let _ = ctx.edit("add", "{\"title\":\"tt9999901\",\"season\":1,\"episode\":3}")?
+        let out = ctx.edit("remove", "{\"videos\":[\"tt9999901:1:2\"]}")?
+        expect(ctx.undo(out)?.titles[0].items[0].state is .Active)
         let more = ctx.edit("add", SHOW)?
-        expect(more.added == .Some(3) && more.skipped == .Some(3))
+        expect(more.added == .Some(2) && more.skipped == .Some(4))
         let items = more.queue.titles[0].items
         expect(items[0].video.text() == "tt9999901:1:1" && items[1].state == core.QueueState.Active && items[0].estimate == 44 * 27_000_000)
         expect(ctx.edit("add", "{\"title\":\"tt9999901\",\"season\":0}")?.added == .Some(1))
@@ -450,6 +453,9 @@ fn waits_for_room(ctx: Ctx, swarm: daemon.fake.Swarm, s: std.sync.Shared<daemon.
     let _ = ctx.all_are(["paused"])
     FakeDisk.set_free(plenty().free)
     let _ = ctx.all_are(["downloading"])
+    ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.StorageError, "cannot write") }) }
+    let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { .. } })?
+    expect(ctx.all_are(["downloading"])[0].id == id)
     FakeDisk.set_free(keep - 1)
     ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.DiskFull, "cannot write") }) }
     let _ = ctx.until_queue({ q => q.status is .WaitingSpace { .. } })?
@@ -461,7 +467,20 @@ fn waits_for_room(ctx: Ctx, swarm: daemon.fake.Swarm, s: std.sync.Shared<daemon.
 test "queue: admission, reserve and write errors wait for space without trying a worse release" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
         searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
-            rigged(0, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => went(try waits_for_room(ctx, swarm, s)) })? })?
+            rigged(0, { root, swarm => serve(root, Setting { retry_second: 50 * MS }, swarm, Exposure {}, { _, ctx => went(try waits_for_room(ctx, swarm, s)) })? })?
+        } })?
+    }
+}
+
+test "queue: a kept film is its largest selected video, never the sample or an extra" {
+    provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
+        searching(film_search(), { s => provide { Disk.Fake(plenty()), daemon.fake.Scripts(s) } {
+            rigged(GI, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { r, ctx => went(try {
+                let t = made(0xbe, "Film", [("Sample/preview.mkv", 5000), ("extra.mp4", 100), ("film.mkv", 4096)])
+                let (play, _) = ctx.hub.with({ h => try r.command_for(h, t, .Some("tt0063350")) })?
+                let _ = ctx.start(PlayCommand { files: [0, 1, 2], finish: .Keep, ..play })?
+                expect(ctx.ready(1)?.ready[0].items[0].size == 4096)
+            }) })? })?
         } })?
     }
 }

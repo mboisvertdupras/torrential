@@ -298,8 +298,11 @@ fn Owner.collect_kept(mut o: Owner, id: core.TorrentId) needs { Owning } {
     if at == next.batches.len() { next.batches.push(Batch { card }) }
     let listing = c.metainfo.listing()
     let any = false
-    for f in listing {
-        if !c.wanted[f.index.to_u64()] || !(core.FileType.of(f.path) is .Some(kind) && kind.kind is .Some(.Video)) { continue }
+    // The first file we take for each episode must be its feature, not a sample or a smaller extra.
+    let videos = [f.clone() for f in listing if c.wanted[f.index.to_u64()] && !daemon.playback.is_sample(f.path)
+        && core.FileType.of(f.path) is .Some(kind) && kind.kind is .Some(.Video)]
+    videos.sort_by { a, b => b.size.cmp(a.size) }
+    for f in videos {
         let episode: Option<core.Episode> = match t.link.span { .Film => .None, .Episode(e) => .Some(e), _ => core.episode_in(f.path, c.metainfo.name) }
         if !t.link.span.covers(episode) { continue }
         let video = core.VideoRef { title: title.clone(), episode }

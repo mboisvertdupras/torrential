@@ -71,13 +71,15 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
     if o.waiting_for.is_some() { o.runner.advancing = .None; return .Sleep(.None) }
     if o.line.settings.head.is_none() { return o.retry_failures(now)? }
     if now < o.runner.retry { return .Sleep(.Some(o.runner.retry - now)) }
-    if o.runner.retry != 0 { o.runner.retry = 0; o.commit_queue(o.line.clone())? }
+    let retrying = o.runner.retry != 0
+    if retrying { o.runner.retry = 0; o.commit_queue(o.line.clone())? }
     if sample is .Failed { turn, error, no_data } && turn == o.runner.turn && o.runner.job.is_none() {
         match error.code {
             // A failed update can reopen this same engine. Only shutdown cancels the runner.
             .DaemonUnavailable => return .Sleep(.Some(SECOND)),
             .DiskFull => o.full(error)?,
-            .ProvidersUnavailable | .NetworkUnavailable | .FetchFailed | .StorageError => o.back_off()?,
+            .StorageError => o.storage_failure(error)?,
+            .ProvidersUnavailable | .NetworkUnavailable | .FetchFailed => o.back_off()?,
             _ => o.failed_item(error, no_data)?,
         }
         return .Sleep(.Some(0))
@@ -108,7 +110,7 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
             return .Sleep(.Some(SECOND))
         }
         if q.held {
-            if o.jobs[i].record.intent is .Paused { let _ = o.resume(.Some([d.id]))? }
+            if o.jobs[i].record.intent is .Paused | .Failed { .. } { let _ = o.resume(.Some([d.id]))? }
             if o.line.settings.full.is_some() { return .Sleep(.Some(SECOND)) }
             let next = o.line.clone()
             let (a, b) = next.place(q.video) ?? fail stopping()
@@ -118,6 +120,14 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
         if o.jobs[i].record.intent is .Paused {
             o.raw_pause([d.id], true)
             return .Sleep(.None)
+        }
+        // A failed write can leave the engine counting pieces that never made it to disk.
+        if o.jobs[i].record.intent.clone() is .Failed { error } {
+            if error.code == core.ErrorCode.DiskFull { o.full(error)?; return .Sleep(.Some(SECOND)) }
+            if error.code == core.ErrorCode.StorageError {
+                if retrying { let _ = o.resume(.Some([d.id]))? } else { o.storage_failure(error)? }
+                return .Sleep(.Some(0))
+            }
         }
         if sample is .Bytes { turn, job, files, first } && turn == o.runner.turn && job == d.id {
             let before = o.runner.verified
@@ -167,9 +177,16 @@ fn Owner.advance(mut o: Owner, sample: Sample) -> NextItem needs { Owning } fail
 }
 
 fn Owner.back_off(mut o: Owner) needs { Owning } fails { core.Error } {
+    o.runner.advancing = .None
     o.runner.delay = std.num.clamp<u64>(2 * o.runner.delay, 5 * o.config.retry_second, 300 * o.config.retry_second)
     o.runner.retry = std.sys.Clock.now() + o.runner.delay
     o.commit_queue(o.line.clone())?
+}
+
+/// Keep the partial file and its source. After waits of 5, 10 and 20 seconds, report the disk error itself.
+fn Owner.storage_failure(mut o: Owner, error: core.Error) needs { Owning } fails { core.Error } {
+    if o.runner.delay >= 20 * o.config.retry_second { o.failed_item(error, false)? }
+    else { o.back_off()? }
 }
 
 /// In seconds. A run of empty swarms may be a network outage, but only after every waiting video has had its turn.
@@ -197,7 +214,7 @@ fn Owner.failed_item(mut o: Owner, error: core.Error, no_data: bool) needs { Own
     let video = next.settings.head.clone() ?? return
     let (i, j) = next.place(video) ?? return
     next.batches[i].items[j].error = .Some(error.clone())
-    let dry = no_data || o.runner.stalled
+    let dry = no_data || o.runner.stalled && error.code == core.ErrorCode.NoSource
     o.commit_queue(move next)?
     if dry { o.runner.failures.push(video) }
     else { o.runner.failures = []; o.runner.round = 0 }

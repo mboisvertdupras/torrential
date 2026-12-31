@@ -248,7 +248,11 @@ fn Lineup.edit(mut l: Lineup, edit: QueueEdit, now: i64, undo_ms: i64, mut reply
             let found = false
             for b in mut l.batches {
                 for q in mut b.items {
-                    if q.removed is .Some(u) && u.token == token && now < u.until { q.removed = .None; found = true }
+                    if q.removed is .Some(u) && u.token == token && now < u.until {
+                        q.removed = .None
+                        if q.waiting() { l.settings.head = .None }
+                        found = true
+                    }
                 }
             }
             if !found { fail core.Error.new(.NotFound, "it is too late to undo that") }
