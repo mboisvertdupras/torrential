@@ -11,7 +11,8 @@ struct Scripted {
     delay_ms: u64 = 0
     script: Vec<Source>
     recent: Vec<core.Release> = []
-    searches: u64 = 0
+    /// When each search began, on the clock that only goes forward.
+    searched: Vec<u64> = []
     /// The `.torrent` files fetched, by URL, in order.
     fetched: Vec<str> = []
     /// The profile the last answer was ranked for.
@@ -34,7 +35,9 @@ pub fn Search.new(catalog: Vec<core.Release>) -> Search { Search.scripted(catalo
 
 pub fn Search.close(move s: Search) { let Search { state } = s; let _ = std.sync.Mutex.into_inner(move state) }
 
-pub fn Search.searches(s: Search) -> u64 { s.state.with { mut x => x.searches } }
+pub fn Search.searches(s: Search) -> u64 { s.state.with { mut x => x.searched.len() } }
+/// How long after the search before it search `n` began, counted from 0.
+pub fn Search.waited(s: Search, n: u64) -> u64 { s.state.with { mut x => x.searched[n] - x.searched[n - 1] } }
 pub fn Search.fetched(s: Search) -> Vec<str> { s.state.with { mut x => x.fetched.clone() } }
 pub fn Search.ranked_for(s: Search) -> Option<core.Profile> { s.state.with { mut x => x.ranked_for.clone() } }
 pub fn Search.serve_torrent(s: Search, url: str, bytes: Vec<u8>) { s.state.with { mut x => let _ = x.torrents.insert(url.clone(), bytes.clone()) } }
@@ -127,7 +130,8 @@ fn Search.restore(s: Search, saved: Vec<search.Remembered>) {
 /// Answers `query` as the script has it, and puts what is found so far in `heard` after each source but the last.
 fn Search.answer(s: Search, query: core.SearchQuery, ranks: daemon.Ranks, heard: std.sync.Shared<daemon.Feed<search.Progress>>) -> core.SearchResult
     needs { std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
-    let (catalog, script, delay) = s.state.with { mut x => x.searches += 1; (x.catalog.clone(), x.script.clone(), x.delay_ms) }
+    let now = std.sys.Clock.now()
+    let (catalog, script, delay) = s.state.with { mut x => x.searched.push(now); (x.catalog.clone(), x.script.clone(), x.delay_ms) }
     wait_until(std.sys.Clock.now() + delay * MS)
     let started = std.sys.Clock.now()
     for answered in 1..script.len() {

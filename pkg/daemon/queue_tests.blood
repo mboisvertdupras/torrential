@@ -633,13 +633,8 @@ test "queue: unreachable indexes wait, not a failed film or repeated searches" {
             rigged(0, { root, swarm => serve(root, Setting { retry_second: 60 * MS }, swarm, Exposure {}, { _, ctx => went(try {
                 swarm.publish(film)
                 let _ = ctx.edit("add", NIGHT)?
-                let at = std.sys.Clock.now()
-                for n in 1..4u64 {
-                    let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } && s.with({ x => x.searches() }) == n })?
-                    let now = std.sys.Clock.now()
-                    if n > 1 { expect(now - at >= (n - 1) * 300 * MS - 50 * MS) }
-                    at = now
-                }
+                let _ = ctx.until_queue({ q => q.status is .WaitingNetwork { interface: .None } && s.with({ x => x.searches() }) == 3 })?
+                expect(s.with({ x => x.waited(1) >= 300 * MS && x.waited(2) >= 600 * MS }))
                 s.with { x => x.recover() }
                 let id = ctx.all_are(["downloading"])[0].id
                 ctx.hub.with { h => h.happened(.Failed { id, error: core.Error.new(.StorageError, "cannot write") }) }
@@ -813,15 +808,10 @@ test "queue: three longer waits for dead episodes, then only a retry by hand sta
             rigged(0, { root, swarm => serve(root, Setting { retry_second: MS }, swarm, Exposure {}, { r, ctx => went(try {
                 let _ = ctx.edit("add", ONE)?
                 let _ = ctx.edit("add", TWO)?
-                for n in 1..4u64 {
-                    let _ = ctx.until_queue({ q => q.status is .Retrying { .. } && s.with({ x => x.searches() }) == 2 * n })?
-                    let at = std.sys.Clock.now()
-                    let _ = ctx.until_queue({ _ => s.with({ x => x.searches() }) > 2 * n })?
-                    let waits: [u64; 3] = [60, 300, 1800]
-                    expect(std.sys.Clock.now() - at >= (waits[n - 1] - 40) * MS)
-                }
-                let q = ctx.until_queue({ q => q.status is .Idle })?
-                expect(s.with({ x => x.searches() }) == 8 && q.titles[0].items.all({ i => i.state is .Failed && i.error.is_some() }))
+                let q = ctx.until_queue({ q => q.status is .Idle && s.with({ x => x.searches() }) == 8 })?
+                // Each round searches for both episodes. The wait is before the first of them.
+                expect(s.with({ x => x.waited(2) >= 60 * MS && x.waited(4) >= 300 * MS && x.waited(6) >= 1800 * MS }))
+                expect(q.titles[0].items.all({ i => i.state is .Failed && i.error.is_some() }))
                 swarm.publish(small_pack())
                 let _ = ctx.edit("retry", SHOW)?
                 let _ = ctx.all_are(["downloading"])
