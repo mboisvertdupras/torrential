@@ -12,13 +12,13 @@
 On macOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nexxeln/torrential/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/mboisvertdupras/torrential/main/install.sh | sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/nexxeln/torrential/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/mboisvertdupras/torrential/main/install.ps1 | iex
 ```
 
 The script puts one file at `~/.local/bin/torrential`, or `%LOCALAPPDATA%\Programs\torrential` on Windows. torrential runs on macOS 14.4 or later on Apple silicon, on 64-bit Linux, and on 64-bit Windows 10 or later.
@@ -35,7 +35,7 @@ sudo apt-get install -y git curl clang-20 lld-20 llvm-20
 curl -fsSL https://github.com/anomalyco/blood/raw/v0.0.28/tools/install/install.sh | sh -s -- --version 0.0.28
 export PATH="$HOME/.blood/bin:/usr/lib/llvm-20/bin:$PATH" BLOOD_CC=clang-20
 
-git clone https://github.com/nexxeln/torrential
+git clone https://github.com/mboisvertdupras/torrential
 cd torrential
 git submodule update --init vendor/btorrent
 blood pkg fetch
@@ -52,7 +52,7 @@ With Nix, run `nix develop` in the cloned folder in place of the `apt-get` and `
 On a Linux server, NAS, or seedbox, install with `--server`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nexxeln/torrential/main/install.sh | sh -s -- --server
+curl -fsSL https://raw.githubusercontent.com/mboisvertdupras/torrential/main/install.sh | sh -s -- --server
 ```
 
 The engine then starts when the machine boots, with no one logged in, and listens on the network. The command ends with a QR code and a link that pair your first phone or computer. Paired devices reach the server from any network, and anyone else gets only the pairing page. `torrential server uninstall` turns this off.
@@ -62,7 +62,7 @@ Or run it in Docker, for amd64 and arm64. It needs the host's network to name it
 ```sh
 mkdir -p ~/torrential
 docker run -d --name torrential --network host --restart unless-stopped \
-  --user "$(id -u):$(id -g)" -v ~/torrential:/data ghcr.io/nexxeln/torrential
+  --user "$(id -u):$(id -g)" -v ~/torrential:/data ghcr.io/mboisvertdupras/torrential
 docker exec torrential torrential devices add
 ```
 
@@ -71,7 +71,7 @@ Templates for [Unraid](docker/unraid/torrential.xml) and [TrueNAS](docker/truena
 A newer image updates it. Stop the old container first, so that torrential saves what it is downloading, and start the new one with the same `docker run` line as before:
 
 ```sh
-docker pull ghcr.io/nexxeln/torrential
+docker pull ghcr.io/mboisvertdupras/torrential
 docker stop -t 60 torrential
 docker rm torrential
 ```

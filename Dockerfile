@@ -14,7 +14,7 @@
 # (SSDP) multicasts on the home network. Everything it keeps is in /data:
 #   mkdir -p ~/torrential
 #   docker run -d --name torrential --network host --user "$(id -u):$(id -g)" \
-#     -v ~/torrential:/data ghcr.io/nexxeln/torrential
+#     -v ~/torrential:/data ghcr.io/mboisvertdupras/torrential
 #   docker exec torrential torrential devices add
 
 FROM --platform=$BUILDPLATFORM debian:13-slim AS build
@@ -23,7 +23,7 @@ ARG TARGETARCH
 RUN --mount=type=bind,target=/context \
   program=image/$TARGETARCH/torrential; \
   if [ ! -f "/context/$program" ]; then \
-    echo "There is no $program. This Dockerfile packs a finished program and compiles none: the lines at its top say how to get one. The finished image is ghcr.io/nexxeln/torrential." >&2; \
+    echo "There is no $program. This Dockerfile packs a finished program and compiles none: the lines at its top say how to get one. The finished image is ghcr.io/mboisvertdupras/torrential." >&2; \
     exit 1; \
   fi; \
   install -m 755 "/context/$program" /out/torrential; \
@@ -33,7 +33,7 @@ RUN --mount=type=bind,target=/context \
   done
 
 FROM debian:13-slim
-LABEL org.opencontainers.image.source="https://github.com/nexxeln/torrential" \
+LABEL org.opencontainers.image.source="https://github.com/mboisvertdupras/torrential" \
       org.opencontainers.image.description="Search for a film or show, press Play, and watch it while it downloads." \
       org.opencontainers.image.licenses="MIT"
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
@@ -41,7 +41,7 @@ COPY --from=build --chown=1000:1000 /out/data /data
 COPY --from=build /out/torrential /usr/local/bin/torrential
 COPY --from=build /out/doc /usr/share/doc/torrential
 # Config in /data/config, downloads in /data/Downloads/torrential.
-ENV HOME=/data TORRENTIAL_HOME=/data TORRENTIAL_IMAGE=ghcr.io/nexxeln/torrential
+ENV HOME=/data TORRENTIAL_HOME=/data TORRENTIAL_IMAGE=ghcr.io/mboisvertdupras/torrential
 USER 1000:1000
 WORKDIR /data
 VOLUME /data
