@@ -1,7 +1,7 @@
 /// The terminal UI, on the engine this torrential drives.
 namespace cli.client
 
-pub fn tui_run(env: daemon.Env) -> u8 needs { std.sys.Host, std.os.Libc, host.Calls, std.tasks.Tasks, std.sys.ProcSys, tui.term.Bell } fails { core.Error } {
+pub fn tui_run(env: daemon.Env) -> u8 needs { std.sys.Host, std.os.Libc, host.Disk, std.tasks.Tasks, std.sys.ProcSys, tui.term.Bell, tui.term.Console } fails { core.Error } {
     let paths = daemon.Paths.from_process(env)?
     let settings: Option<daemon.config.Config> = try daemon.config.Config.load(paths, env)
     let downloads = match settings { .Some(config) => config.downloads_dir(paths), .None => paths.downloads.clone() }
@@ -11,7 +11,7 @@ pub fn tui_run(env: daemon.Env) -> u8 needs { std.sys.Host, std.os.Libc, host.Ca
 }
 
 /// Ends the process once the terminal is as it was, or starts the torrential an update installed in its place, since a
-/// question to the engine may still wait for its answer. `colors` says whether an error shows in colour: Blood 0.0.26 builds no
+/// question to the engine may still wait for its answer. `colors` says whether an error shows in colour: Blood 0.0.28 builds no
 /// layer for Windows that asks the console itself.
 layer TuiEnding(env: daemon.Env, colors: bool): tui.Ending needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, std.os.Libc } {
     fn ended(how: Result<tui.Exit, str>) {
@@ -47,7 +47,7 @@ fn restart(exe: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.ProcSys
 /// Asks the engine on a connection of its own for each question, starting one when none runs.
 /// `vars` is the environment as it was at the start, where an update finds its proxies.
 layer EngineBackend(paths: daemon.Paths, downloads: str, env: daemon.Env, vars: std.sys.EnvMap): tui.Backend
-    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, host.Calls } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, host.Disk } {
     let opened: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
 
     fn search(query: core.SearchQuery, partial: |core.SearchResult, Vec<str>| -> ()) -> core.SearchResult fails { core.Error } {

@@ -122,16 +122,16 @@ pub fn Reader.stop(mut r: Reader, src: [u8], move bad: std.json.Bad) {
     r.bad = .Some(move bad)
 }
 
-/// Says that the value at `at` is not `expected`.
+/// Says that what comes at `at`, after any space, is not `expected`.
 pub fn Reader.refuse(mut r: Reader, src: [u8], at: u64, expected: str, found: std.json.Token) {
-    r.stop(src, std.json.Bad { at, field: .None, expected: expected.clone(), found })
+    r.stop(src, std.json.Bad { at: space(src, at), field: .None, expected: expected.clone(), found })
 }
 
 /// `refuse` for a string at `at`, which is not `expected`.
-pub fn Reader.refuse_text(mut r: Reader, src: [u8], at: u64, expected: str) { r.refuse(src, space(src, at), expected, .Str) }
+pub fn Reader.refuse_text(mut r: Reader, src: [u8], at: u64, expected: str) { r.refuse(src, at, expected, .Str) }
 
 fn Reader.refuse_member(mut r: Reader, src: [u8], at: u64, field: str, expected: str, found: std.json.Token) {
-    r.stop(src, std.json.Bad { at, field: .Some(field.clone()), expected: expected.clone(), found })
+    r.stop(src, std.json.Bad { at: space(src, at), field: .Some(field.clone()), expected: expected.clone(), found })
 }
 
 /// The string at `at`, which is known to be one.
@@ -175,7 +175,7 @@ fn Reader.token(mut r: Reader, src: [u8], value: bool = true) -> std.json.Token 
 fn Reader.ended(r: Reader, src: [u8]) -> bool { r.bad.is_none() && space(src, r.at) >= src.len }
 
 fn Reader.check(mut r: Reader, src: [u8]) fails { std.json.Bad } {
-    if !r.ended(src) { r.refuse_here(src, space(src, r.at), "the end of the input") }
+    if !r.ended(src) { r.refuse_here(src, r.at, "the end of the input") }
     if r.bad is .Some(bad) { fail bad.clone() }
 }
 

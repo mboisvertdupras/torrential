@@ -257,9 +257,9 @@ fn captioned(move made_up: daemon.fake.Subtitles, body: |std.sync.Shared<daemon.
 
 test "a video without subtitles gets them from online sources" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSearch } {
-        captioned(daemon.fake.Subtitles.new(), { made_up => provide { Disk.Fake(plenty()), daemon.fake.Captioned(made_up) } {
+        provide { Disk.Fake(plenty()) } { captioned(daemon.fake.Subtitles.new(), { made_up => provide { daemon.fake.Captioned(made_up) } {
             rigged(0, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { r, ctx => filmed(try { from_online(r, ctx, swarm, made_up)? }) })? })?
-        } })? }
+        } })? } }
 }
 
 fn listed_as(id: str, language: str, name: str) -> str { "{\"id\":\"$id\",\"language\":\"$language\",\"name\":\"$name\",\"exact\":false,\"source\":\"fake\"}" }

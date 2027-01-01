@@ -304,7 +304,7 @@ fn episode_card(page: core.TitlePage, e: core.EpisodeInfo, next: str, queue: Que
         if w.video == video { watched = if w.finished() { progress(1.0, 1.0) } else { progress(w.position, w.duration ?? 0.0) } }
     }
     let about = if !e.has_aired { match e.aired { .Some(at) => "Out ${web.format.day(at.to_f64())}", .None => "Not out yet" } }
-        else { e.overview ?? "" }
+        else { (e.overview ?? "").clone() }
     let now = video.text() == next
     let image = if e.thumbnail { artwork(web.api.art_url(id, .Thumbnail(e.episode)), "", "") }
         else if page.details.art.background { artwork(web.api.art_url(id, .Background), "stand-in", "") } else { none() }
