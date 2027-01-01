@@ -174,7 +174,7 @@ test "a checksum mismatch leaves the binary untouched" {
         defer (move home).close()
         server.publish(SCRIPT, std.text.repeat("0", 64))?
         let run = server.during({ => home.ask("update") })
-        assert run == Run { code: 7, out: "", err: "error[verification_failed]: torrential-${target()}.tar.gz does not match its published checksum, so the installed torrential is unchanged\nhint: run torrential update again later; if it fails again, report it at https://github.com/nexxeln/torrential/issues\n" }
+        assert run == Run { code: 7, out: "", err: "error[verification_failed]: torrential-${target()}.tar.gz does not match its published checksum, so the installed torrential is unchanged\nhint: run torrential update again later; if it fails again, report it at https://github.com/mboisvertdupras/torrential\n" }
         assert home.untouched()
         assert home.bin() == ["torrential"]
     }

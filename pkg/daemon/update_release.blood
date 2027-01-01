@@ -1,11 +1,11 @@
 /// Fetching a release, checking it, trying it as an engine, and installing it.
 namespace daemon.update.release
 
-const RELEASES: str = "https://github.com/nexxeln/torrential/releases"
+const RELEASES: str = "https://github.com/mboisvertdupras/torrential/releases"
 /// Names the container image torrential runs from, which the Dockerfile sets. A newer image updates it, so it never
 /// looks for releases itself.
 const IMAGE: str = "TORRENTIAL_IMAGE"
-const ISSUES: str = "https://github.com/nexxeln/torrential/issues"
+const ISSUES: str = "https://github.com/mboisvertdupras/torrential"
 const SECOND: u64 = 1_000_000_000
 const CHECK_WITHIN: u64 = 10 * SECOND
 /// Bytes a release asset may have, and its binary once unpacked.
@@ -194,7 +194,7 @@ pub fn installed(env: daemon.Env) -> (str, str) needs { std.sys.Fs } fails { cor
     let (os, arch) = daemon.update.host_names()
     let target = match daemon.update.target(os, arch) {
         .Some(target) => target,
-        .None => fail core.Error.new(.NotFound, "there is no prebuilt torrential for $os $arch").hinted("build it from source: https://github.com/nexxeln/torrential#install"),
+        .None => fail core.Error.new(.NotFound, "there is no prebuilt torrential for $os $arch").hinted("build it from source: https://github.com/mboisvertdupras/torrential#install"),
     }
     let exe = env.installed()?
     if exe == "/nix/store" || exe.starts_with("/nix/store/") {

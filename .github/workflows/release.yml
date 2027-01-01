@@ -2,7 +2,7 @@
 #   1. Set the version in pkg/search/http.blood, and commit "Release X.Y.Z" on main.
 #   2. git tag vX.Y.Z && git push origin main vX.Y.Z. This workflow tests, builds every target, and opens a draft release.
 #   3. Check the draft's assets, write the notes, and publish it with --latest. install.yml then installs it on every platform
-#      and points ghcr.io/nexxeln/torrential:latest at the image the tag pushed.
+#      and points ghcr.io/mboisvertdupras/torrential:latest at the image the tag pushed.
 # workflow_dispatch, and pull requests that touch the release pipeline, build the same assets as artifacts only.
 name: release
 
@@ -133,7 +133,7 @@ jobs:
           set -- --platform linux/amd64,linux/arm64
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-            set -- "$@" --push -t "ghcr.io/nexxeln/torrential:${GITHUB_REF_NAME#v}"
+            set -- "$@" --push -t "ghcr.io/mboisvertdupras/torrential:${GITHUB_REF_NAME#v}"
           fi
           docker buildx build "$@" .
 

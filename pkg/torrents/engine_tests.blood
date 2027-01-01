@@ -429,7 +429,7 @@ const ALIKE: [str; 11] = ["一.mkv", "二.mkv", "三.mkv", "第一集.mkv", "第
 @target(os: "linux", os: "macos")
 test "files whose names are the same without a UTF-8 locale are found where the library saves them" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, btorrent.device.System, host.NetworkCalls, host.Disk } {
-        housed({ root =>
+        provide { daemon.Disk.Real(true, 0, false) } { housed({ root =>
             for name in ALIKE { folder(daemon.files.parent("$root/seed/show/$name") ?? "") }
             let files: Vec<(str, u64)> = []
             for name in ALIKE { files.push((name.clone(), 20_000 + files.len())) }
@@ -442,16 +442,14 @@ test "files whose names are the same without a UTF-8 locale are found where the 
                 }),
                 .Err(_) => expect(false),
             } })
-            provide { daemon.Disk.Real(true, 0, false) } {
-                match (try parse(f.bytes)) {
-                    .Ok(m) => {
-                        let m = daemon.layout.numbered(m)
-                        for n in 0..m.files.len() { expect(bytes_at(daemon.layout.path(m, m.files[n], "$root/dl")) == f.contents[n]) }
-                    },
-                    .Err(_) => expect(false),
-                }
+            match (try parse(f.bytes)) {
+                .Ok(m) => {
+                    let m = daemon.layout.numbered(m)
+                    for n in 0..m.files.len() { expect(bytes_at(daemon.layout.path(m, m.files[n], "$root/dl")) == f.contents[n]) }
+                },
+                .Err(_) => expect(false),
             }
-        })?
+        })? }
     }
 }
 

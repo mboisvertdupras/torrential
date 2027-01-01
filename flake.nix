@@ -39,7 +39,7 @@
       });
 
       packages = forAll (pkgs: {
-        default = throw "torrential has no Nix package yet. Install the finished program instead, which on Linux is one static file: https://github.com/nexxeln/torrential#install";
+        default = throw "torrential has no Nix package yet. Install the finished program instead, which on Linux is one static file: https://github.com/mboisvertdupras/torrential#install";
       });
     };
 }

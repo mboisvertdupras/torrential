@@ -37,9 +37,9 @@ fn other_websites(ctx: Ctx) needs { Served } {
 
 test "a get starts no work, since a browser without fetch metadata sends one from any website" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
-        searching(daemon.fake.Search.new([]), { made_up => provide { Disk.Fake(plenty()), daemon.fake.Scripts(made_up) } {
+        provide { Disk.Fake(plenty()) } { searching(daemon.fake.Search.new([]), { made_up => provide { daemon.fake.Scripts(made_up) } {
             rigged(0, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => a_get_starts_nothing(ctx, made_up) })? })?
-        } })?
+        } })? }
     }
 }
 
@@ -66,9 +66,9 @@ test "a search tells each source's results as they come, with names made safe" {
     let quick = core.Release { id: .Torrent(core.TorrentId { bytes: [0xbb; 20] }), name: "dead fast", sources: ["quick"], ..daemon.fake.isos()[0].clone() }
     let script = [daemon.fake.Source { name: "quick", after_ms: 0 }, daemon.fake.Source { name: "slow", after_ms: 60 }]
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
-        searching(daemon.fake.Search.scripted([slow, quick], script.to_vec(), std.BTreeMap.new<str, Vec<u8>>()), { made_up => provide { Disk.Fake(plenty()), daemon.fake.Scripts(made_up) } {
+        provide { Disk.Fake(plenty()) } { searching(daemon.fake.Search.scripted([slow, quick], script.to_vec(), std.BTreeMap.new<str, Vec<u8>>()), { made_up => provide { daemon.fake.Scripts(made_up) } {
             rigged(0, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { _, ctx => names_as_they_come(ctx) })? })?
-        } })?
+        } })? }
     }
 }
 
@@ -93,9 +93,9 @@ fn names_as_they_come(ctx: Ctx) needs { Served } {
 
 test "play picks the video and its subtitles and says where they are" {
     provide { std.sys.Host, std.os.Libc, host.NetworkCalls, assets.Carried, host.Disk, std.tasks.Tasks = std.tasks.PoolTasks, Torrents.Fake, Nowhere, NoWeb, daemon.fake.Films(true), NoSubtitles } {
-        searching(daemon.fake.Search.new([]), { made_up => provide { Disk.Fake(plenty()), daemon.fake.Scripts(made_up) } {
+        provide { Disk.Fake(plenty()) } { searching(daemon.fake.Search.new([]), { made_up => provide { daemon.fake.Scripts(made_up) } {
             rigged(0, { root, swarm => serve(root, Setting {}, swarm, Exposure {}, { r, ctx => went(try { picks_the_video(r, ctx, swarm)? }) })? })?
-        } })?
+        } })? }
     }
 }
 
