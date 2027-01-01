@@ -247,8 +247,18 @@ body:has(#search[open]) .utility-page { visibility: hidden; }
   linear-gradient(to bottom, rgb(20 18 15 / .55), transparent 130px); }
 
 #top { position: fixed; inset: 0 0 auto; z-index: 5; display: flex; align-items: center; gap: 36px; padding: 22px var(--edge); font-weight: 520; font-size: 15px; text-shadow: 0 1px 10px rgb(0 0 0 / .35); }
-#top::before { content: ""; position: absolute; inset: 0 0 -28px; z-index: -1; background: linear-gradient(rgb(20 18 15 / .96) 45%, transparent); pointer-events: none; opacity: 0; transition: opacity 200ms ease; }
-#top[data-scrolled]::before { opacity: 1; }
+/* What scrolls under the header blurs more the higher it gets: five layers, each masked to a band that overlaps the next.
+   Each layer fades by itself, since a parent with any opacity of its own would leave them nothing to blur. */
+.top-blur { position: absolute; inset: 0 0 -28px; z-index: -1; pointer-events: none; }
+.top-blur > span, .top-blur::after { content: ""; position: absolute; inset: 0; opacity: 0; transition: opacity 200ms ease; }
+#top[data-scrolled] .top-blur > span, #top[data-scrolled] .top-blur::after { opacity: 1; }
+.top-blur > :nth-child(1) { backdrop-filter: blur(4px); mask-image: linear-gradient(transparent 40%, #000 60%, #000 80%, transparent); }
+.top-blur > :nth-child(2) { backdrop-filter: blur(6px); mask-image: linear-gradient(transparent 20%, #000 40%, #000 60%, transparent 80%); }
+.top-blur > :nth-child(3) { backdrop-filter: blur(10px); mask-image: linear-gradient(transparent, #000 20%, #000 40%, transparent 60%); }
+.top-blur > :nth-child(4) { backdrop-filter: blur(18px); mask-image: linear-gradient(#000 20%, transparent 40%); }
+.top-blur > :nth-child(5) { backdrop-filter: blur(34px); mask-image: linear-gradient(#000, transparent 20%); }
+/* Dark enough behind the words to read them over a white poster. */
+.top-blur::after { background: linear-gradient(rgb(20 18 15 / .88), rgb(20 18 15 / .78) 48%, rgb(20 18 15 / .36) 72%, transparent); }
 #view, #top { transition: opacity 150ms ease; }
 body:has(#search[open]) :is(#view, #top) { opacity: 0; }
 .wordmark { color: var(--ink); font-weight: 680; font-size: 19px; letter-spacing: -.035em; }

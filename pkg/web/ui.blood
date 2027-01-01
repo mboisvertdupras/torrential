@@ -129,6 +129,9 @@ pub fn header(a: App) -> web.dom.Node needs { Page } {
         notice_view(a)
     }
     el("header", "cinema", [set("id", "top")], [
+        el("div", "top-blur", [set("aria-hidden", "true")], [
+            el("span", "", [], []), el("span", "", [], []), el("span", "", [], []), el("span", "", [], []), el("span", "", [], []),
+        ]),
         link("/", "wordmark", [], [txt("torrential")]),
         el("nav", "", [set("aria-label", "Main")], [
             link("/", "", [set("id", "nav-home"), set_if(a.route is .Home { .. }, "aria-current", "page")], [txt("Home")]),
