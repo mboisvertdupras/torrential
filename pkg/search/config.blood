@@ -53,6 +53,8 @@ pub struct CatalogConfig {
     pub anilist_endpoint: Option<str> = .None
     /// Where Wikidata is asked for a title's languages. None is https://www.wikidata.org/w/api.php.
     pub wikidata_endpoint: Option<str> = .None
+    /// Where TVmaze is asked what airs on a day. None is https://api.tvmaze.com.
+    pub tvmaze_endpoint: Option<str> = .None
     /// Where details and pictures are kept. None keeps them in memory.
     pub cache_dir: Option<str> = .None
 }

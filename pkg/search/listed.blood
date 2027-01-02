@@ -3,4 +3,11 @@ namespace search
 
 /// One title of a search answer, with the poster address the search named.
 @derive(Eq, Show)
-pub struct Listed { pub card: core.TitleCard, pub poster: Option<std.url.Url> }
+pub struct Listed {
+    pub card: core.TitleCard
+    pub poster: Option<std.url.Url>
+    /// When a film came out, or a series' first episode aired, in Unix seconds.
+    pub out: Option<i64> = .None
+    /// How much the catalogue's people watch it, which only compares with its others.
+    pub popularity: f64 = 0.0
+}

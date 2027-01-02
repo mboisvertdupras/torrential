@@ -101,6 +101,12 @@ pub fn minutes(count: f64) -> str {
 
 const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
+/// The day a title came out, lately enough to go without its year: `17 Oct`. A film's has no time, so it is the same everywhere.
+pub fn lately(a: core.Arrival) -> str needs { web.Browser } {
+    let (_, month, day) = if a.title.kind == .Film { provide { web.Browser.Fixed } { web.Browser.day(a.at.to_f64()) } } else { web.Browser.day(a.at.to_f64()) }
+    web.text.glue([web.text.whole(day), " ", MONTHS[month - 1]])
+}
+
 /// A calendar date: `17 Oct 1991`.
 pub fn day(unix: f64) -> str needs { web.Browser } {
     let (year, month, day) = web.Browser.day(unix)

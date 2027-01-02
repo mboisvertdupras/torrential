@@ -3,6 +3,7 @@ namespace web
 
 pub enum HomeMsg {
     Popular,
+    Arrivals,
     Shelf,
     Moved,
     Rest { id: str, y: f64, left: f64 },
@@ -20,6 +21,9 @@ pub struct HomePage {
     popular: Popular = Popular {}
     listed: bool = false
     popular_error: Option<web.api.Error> = .None
+    arrivals: core.Arrivals = core.Arrivals {}
+    arrived: bool = false
+    arrivals_error: Option<web.api.Error> = .None
     turn: u64 = 1
     selected: str = ""
     shown: str = ""
@@ -43,6 +47,7 @@ fn App.home_mounted(mut a: App) needs { Page } {
     a.home_look(query)
     a.shelf_ask()
     a.popular_ask()
+    let _ = a.ask("/api/new", .Home(.Arrivals))
     if !a.home.selected.is_empty() { a.select_title(a.home.selected.clone()) }
 }
 
@@ -127,6 +132,14 @@ fn App.home_heard(mut a: App, move m: HomeMsg, ev: web.js.Val, reply: web.api.Re
             match (try reply.read<Popular>()) {
                 .Ok(popular) => { a.home.popular = popular; a.home.popular_error = .None }
                 .Err(error) => a.home.popular_error = .Some(error),
+            }
+        }
+        .Arrivals => {
+            a.home.arrived = true
+            a.home.turn += 1
+            match (try reply.read<core.Arrivals>()) {
+                .Ok(arrivals) => { a.home.arrivals = arrivals; a.home.arrivals_error = .None }
+                .Err(error) => a.home.arrivals_error = .Some(error),
             }
         }
         .Moved | .Focused => {
@@ -254,14 +267,27 @@ fn continue_card(item: core.Continue) -> web.dom.Node needs { Page } {
 
 fn home_rows(a: App) -> web.dom.Node needs { Page } {
     let h = a.home
+    // A remote goes from row to row. The header leads to Browse too.
+    let aside = set_if(a.tv, "tabindex", "-1")
     div("rows", [
         row("Continue watching", [continue_card(item) for item in h.shelf.going_on], none(), ""),
-        row("Popular films", [poster(c) for c in h.popular.films], none(), ""),
-        row("Popular shows", [poster(c) for c in h.popular.series], none(), ""),
+        arrivals_row(h, "New episodes", h.arrivals.episodes, el("a", "note", [
+            set("href", "https://www.tvmaze.com"), set("target", "_blank"), set("rel", "noreferrer"), set("tabindex", "-1"),
+        ], [txt("From TVmaze, CC BY-SA")])),
+        arrivals_row(h, "New films", h.arrivals.films, say("span", "note", "Some may still be only in cinemas")),
+        arrivals_row(h, "New shows", h.arrivals.series, none()),
+        row("Popular films", [poster(c) for c in h.popular.films], link(web.route.browse(.Film, ""), "note", [aside], [txt("Browse films")]), ""),
+        row("Popular shows", [poster(c) for c in h.popular.series], link(web.route.browse(.Series, ""), "note", [aside], [txt("Browse shows")]), ""),
         row("Saved", [poster(c) for c in h.shelf.saved], none(), ""),
         if h.problem is .Some(e) && e.code != web.api.ENGINE_UNREACHABLE { complaint(e, "empty") } else { none() },
-        if h.popular_error is .Some(e) && e.code != web.api.ENGINE_UNREACHABLE { complaint(e, "empty") } else { none() },
+        if h.popular_error is .Some(e) && e.code != web.api.ENGINE_UNREACHABLE { complaint(e, "empty") }
+            else if h.arrivals_error is .Some(e) && e.code != web.api.ENGINE_UNREACHABLE { complaint(e, "empty") } else { none() },
     ])
+}
+
+/// Holds the row's place until the lists are there, so that the rows under it stay where they are.
+fn arrivals_row(h: HomePage, name: str, all: Vec<core.Arrival>, extra: web.dom.Node) -> web.dom.Node needs { Page } {
+    row(name, if h.arrived { [arrival(x) for x in all] } else { [coming() for _ in 0..12] }, extra, "")
 }
 
 fn home_view(a: App) -> web.dom.Node needs { Page } {

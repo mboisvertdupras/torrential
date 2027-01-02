@@ -98,6 +98,18 @@ pub layer Films(searches: bool): daemon.titles.Catalog {
         let all = [t.card.clone() for t in described() if genre.is_none() || t.genres.contains(genre ?? "")]
         search.Popular { films: [c.clone() for c in all if c.kind == .Film], series: [c.clone() for c in all if c.kind == .Series] }
     }
+    fn browse(kind: core.TitleKind, genre: Option<str>, skip: u32) -> search.Browsed fails { core.Error } {
+        if !searches { fail cannot_search() }
+        let all = [t.card.clone() for t in described() if t.card.kind == kind && (genre.is_none() || t.genres.contains(genre ?? ""))]
+        search.Browsed { titles: if skip == 0 { all } else { [] }, next: .None }
+    }
+    fn arrivals() -> core.Arrivals fails { core.Error } {
+        if !searches { fail cannot_search() }
+        let film = core.Arrival { title: night_film().card, at: 1_608_768_000 }
+        let series = core.Arrival { title: harbor_lights().card, at: 1_608_768_000 }
+        core.Arrivals { films: [film], series: [series.clone()], episodes: [core.Arrival { episode: .Some(core.Episode { season: 2, episode: 1 }), ..series }] }
+    }
+    fn kept_arrivals() -> Option<core.Arrivals> { .None }
     fn title(id: core.TitleId) -> core.TitleDetails fails { core.Error } { described_as(id)? }
     fn kept(id: core.TitleId) -> Option<core.TitleDetails> { let found: Option<core.TitleDetails> = try described_as(id); found }
     fn namesakes(card: core.TitleCard) -> Vec<core.TitleCard> fails { core.Error } {

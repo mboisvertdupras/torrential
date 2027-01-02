@@ -63,14 +63,14 @@ fn Site.catalog(s: Site, online: bool, dir: Option<str>) -> Catalog fails { core
     let base = s.base()
     let c = Catalog.new(CatalogConfig {
         online, endpoint: .Some(base.clone()), imdb_endpoint: .Some("$base/imdb"), anilist_endpoint: .Some("$base/anilist"),
-        wikidata_endpoint: .Some("$base/wikidata"), cache_dir: dir.clone(),
+        wikidata_endpoint: .Some("$base/wikidata"), tvmaze_endpoint: .Some("$base/tvmaze"), cache_dir: dir.clone(),
     })?
     c.picture_from.plain = .Some(web(base))
     c
 }
 
 /// A question to a catalog.
-enum Want { Search(str), Popular(Option<str>), Namesakes(core.TitleCard), Title(str), Art(str, core.ArtKind), Anime(core.TitleDetails), Languages(core.TitleDetails) }
+enum Want { Search(str), Popular(Option<str>), Namesakes(core.TitleCard), Title(str), Art(str, core.ArtKind), Anime(core.TitleDetails), Languages(core.TitleDetails), Arrivals, Newest(i64), Browse(str, u32) }
 
 /// What came of it, in the one field that fits.
 @derive(Eq, Show)
@@ -80,6 +80,8 @@ struct Got {
     picture: Option<Picture> = .None
     names: Option<Vec<str>> = .None
     languages: Vec<str> = []
+    arrivals: core.Arrivals = core.Arrivals {}
+    next: Option<u32> = .None
 }
 
 fn Catalog.answer(c: Catalog, want: Want) -> Got needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
@@ -91,6 +93,9 @@ fn Catalog.answer(c: Catalog, want: Want) -> Got needs { Web, std.sys.Fs, std.sy
         .Art(id, kind) => Got { picture: .Some(c.art(title_id(id), kind)?) },
         .Anime(details) => Got { names: c.anime(details) },
         .Languages(details) => Got { languages: [l.code() for l in c.languages(details, 3 * SECOND)] },
+        .Arrivals => Got { arrivals: c.arrivals()? },
+        .Newest(now) => match c.newest(.Film, now, std.sys.Clock.now() + LOOKUP_WITHIN) { .Ok(all) => Got { cards: [a.title.clone() for a in all] }, .Err(e) => fail cannot("list", e) },
+        .Browse(genre, skip) => { let page = c.browse(.Series, .Some(genre.clone()), skip)?; Got { cards: page.titles, next: page.next } }
     }
 }
 

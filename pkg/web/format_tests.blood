@@ -28,3 +28,11 @@ test "percents read as the shared vectors say" {
     ]
     for (done, size, text) in rows { assert percent(done / size) == text }
 }
+
+test "a title that came out lately says the day" {
+    provide { web.Browser.Fixed } {
+        let id = core.TitleId.of_text("tt0063350").get()?
+        let card = core.TitleCard { id, kind: .Film, name: "A", year: .None, rating: .None }
+        assert lately(core.Arrival { title: card, at: 1_798_156_800 }) == "25 Dec"
+    }
+}

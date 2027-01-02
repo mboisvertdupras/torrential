@@ -90,6 +90,25 @@ pub struct TitleCard {
     pub rating: Option<f64>
 }
 
+/// A title that came out lately.
+@derive(Eq, Show, core.Wire)
+pub struct Arrival {
+    pub title: TitleCard
+    /// The episode that is new. None for a film, and for a series that is new itself.
+    @core.Wire(omit_empty: true) pub episode: Option<Episode> = .None
+    /// Unix seconds. A film's is midnight in UTC on the day it came out.
+    pub at: i64
+}
+
+/// `GET /api/new`.
+@derive(Eq, Show, core.Wire)
+pub struct Arrivals {
+    pub films: Vec<Arrival> = []
+    pub series: Vec<Arrival> = []
+    pub episodes: Vec<Arrival> = []
+    @core.Wire(omit_empty: true) pub offline: Option<bool> = .None
+}
+
 /// A rating with the one decimal IMDb shows.
 pub fn one_decimal(rating: f64) -> f64 { std.f64.round(rating * 10.0) / 10.0 }
 

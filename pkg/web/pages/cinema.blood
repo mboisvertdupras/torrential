@@ -178,11 +178,27 @@ fn progress(at: f64, duration: f64) -> web.dom.Node needs { Page } {
 }
 
 fn poster(c: core.TitleCard) -> web.dom.Node needs { Page } {
+    poster_to(c, .None, match c.year { .Some(y) => "$y", .None => "" })
+}
+
+/// A title that came out lately. An episode's opens its season.
+fn arrival(a: core.Arrival) -> web.dom.Node needs { Page } {
+    let day = web.format.lately(a)
+    match a.episode {
+        .Some(e) => poster_to(a.title, .Some(e.season), if e.episode == 1 { "Season ${e.season} · $day" } else { "${web.words.episode_code(e)} · $day" }),
+        .None => poster_to(a.title, .None, day),
+    }
+}
+
+/// The place of a card that is still to come.
+fn coming() -> web.dom.Node needs { Page } { el("div", "card poster coming", [set("aria-hidden", "true")], [box("span", "pic", []), box("span", "name", []), box("span", "sub", [])]) }
+
+fn poster_to(c: core.TitleCard, season: Option<u32>, sub: str) -> web.dom.Node needs { Page } {
     let id = c.id.text()
-    link(web.route.title(id, .None, .None), "card poster", [set("data-id", id)], [
+    link(web.route.title(id, season, .None), "card poster", [set("data-id", id)], [
         box("span", "pic", [artwork(web.api.art_url(id, .Poster), "", ""), el("span", "standby", [set("aria-hidden", "true")], [txt(c.name)])]),
         say("span", "name", c.name),
-        say("span", "sub", match c.year { .Some(y) => "$y", .None => "" }),
+        say("span", "sub", sub),
     ]).keyed(id)
 }
 

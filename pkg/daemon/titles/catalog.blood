@@ -8,6 +8,12 @@ pub shareable service Catalog {
     /// Films and series named like `words`, exact names first. Empty when lookups are off.
     fn search(words: str) -> Vec<core.TitleCard> fails { core.Error };
     fn popular(genre: Option<str>) -> search.Popular fails { core.Error };
+    /// A page of the popular titles of `kind`, or of one of its genres.
+    fn browse(kind: core.TitleKind, genre: Option<str>, skip: u32) -> search.Browsed fails { core.Error };
+    /// What came out lately, which takes a few seconds when the copy kept on this machine is old.
+    fn arrivals() -> core.Arrivals fails { core.Error };
+    /// That copy, when it is less than two days old.
+    fn kept_arrivals() -> Option<core.Arrivals>;
     fn title(id: core.TitleId) -> core.TitleDetails fails { core.Error };
     /// The copy of a title's details kept on this machine, however old, without the network.
     fn kept(id: core.TitleId) -> Option<core.TitleDetails>;
@@ -31,6 +37,15 @@ pub layer Catalog.Live(titles: std.sync.Shared<search.Catalog>): Catalog needs {
         let found: Result<search.Popular, core.Error> = titles.with { t => try t.popular(genre) }
         found?
     }
+    fn browse(kind: core.TitleKind, genre: Option<str>, skip: u32) -> search.Browsed fails { core.Error } {
+        let found: Result<search.Browsed, core.Error> = titles.with { t => try t.browse(kind, genre, skip) }
+        found?
+    }
+    fn arrivals() -> core.Arrivals fails { core.Error } {
+        let found: Result<core.Arrivals, core.Error> = titles.with { t => try t.arrivals() }
+        found?
+    }
+    fn kept_arrivals() -> Option<core.Arrivals> { titles.with { t => t.kept_arrivals() } }
     fn title(id: core.TitleId) -> core.TitleDetails fails { core.Error } {
         let found: Result<core.TitleDetails, core.Error> = titles.with { t => try t.title(id) }
         found?

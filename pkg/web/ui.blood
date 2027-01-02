@@ -135,6 +135,7 @@ pub fn header(a: App) -> web.dom.Node needs { Page } {
         link("/", "wordmark", [], [txt("torrential")]),
         el("nav", "", [set("aria-label", "Main")], [
             link("/", "", [set("id", "nav-home"), set_if(a.route is .Home { .. }, "aria-current", "page")], [txt("Home")]),
+            link("/browse", "", [set_if(a.route is .Browse { .. }, "aria-current", "page")], [txt("Browse")]),
             link("/downloads", "", [set("id", "nav-dl"), set_if(a.route is .Downloads, "aria-current", "page"), set_if(a.queue.shown.status is .WaitingSpace { .. }, "data-full", "")], [
                 txt("Downloads"),
                 if active > 0 { say("b", "", web.text.whole(active)) } else { none() },

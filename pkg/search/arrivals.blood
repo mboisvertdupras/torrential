@@ -1,0 +1,202 @@
+/// What came out lately. Cinemeta lists the year's films and series with their dates. It is late with new episodes, so TVmaze's
+/// schedules say which series to look at, and Cinemeta's details of each say what aired: a card then opens a page that has it.
+namespace search
+
+const TVMAZE: str = "https://api.tvmaze.com/"
+const LARGEST_SCHEDULE: u64 = 4 << 20
+const ARRIVALS: str = "arrivals.json"
+/// How long the lists stay fresh.
+const ARRIVALS_FOR: u64 = DAY / 4
+/// How long they still do while newer ones are looked up.
+const ARRIVALS_MEANWHILE: u64 = 2 * DAY
+const DAY_SECONDS: i64 = 86_400
+/// How long a film or a series is new.
+const NEW_FOR: i64 = 90 * DAY_SECONDS
+/// Days of schedules read, today among them. Two requests each, under the 20 in 10 seconds TVmaze allows.
+const SCHEDULE_DAYS: u64 = 8
+/// Pages of a year's catalogue read. It runs roughly from the newest.
+const YEAR_PAGES: u32 = 3
+const MOST_ARRIVALS: u64 = 40
+/// Series on the schedules that are looked up, the most followed first.
+const MOST_LOOKED_UP: u64 = 40
+/// The weight of a series at its premiere that is worth listing.
+const FOLLOWED: u64 = 90
+const LOOKUPS_AT_ONCE: u64 = 8
+const SCHEDULES_AT_ONCE: u64 = 4
+
+/// Films and series of the last 90 days, newest first, and series with an episode in the last week, the most followed first.
+/// From disk for 6 hours. A list whose source does not answer is the one kept before, or empty.
+pub fn Catalog.arrivals(c: Catalog) -> core.Arrivals needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
+    let old = core.Arrivals {}
+    if c.lists_kept() is .Some(kept) {
+        if kept.0 < ARRIVALS_FOR && c.online { return kept.1.clone() }
+        old = kept.1.clone()
+    }
+    if !c.online { return core.Arrivals { offline: .Some(true), ..old } }
+    let now = std.sys.Clock.wall().ns / SECOND.to_i64()
+    let until = std.sys.Clock.now() + LOOKUP_WITHIN
+    let (films, series, airing) = scope {
+        let films = fork { c.newest(.Film, now, until) }
+        let series = fork { c.newest(.Series, now, until) }
+        let airing = c.airing(now, until)
+        (std.tasks.Task.join_ok(move films), std.tasks.Task.join_ok(move series), airing)
+    }
+    let lists = core.Arrivals {
+        films: match films { .Ok(all) => all.clone(), .Err(_) => old.films.clone() },
+        series: match series { .Ok(all) => all.clone(), .Err(_) => old.series.clone() },
+        episodes: old.episodes.clone(),
+    }
+    let whole = films is .Ok(_) && series is .Ok(_)
+    if airing is .Ok(all) {
+        let (episodes, premieres, answered) = c.looked_up(all, now, until)
+        if answered || old.episodes.is_empty() { lists.episodes = episodes }
+        whole = whole && answered
+        for s in lists.series { if premieres.find_index({ p => p.title.id == s.title.id }).is_none() { premieres.push(s.clone()) } }
+        lists.series = newest_first(premieres)
+    } else { whole = false }
+    if films is .Err(e) && lists == (core.Arrivals {}) { fail cannot("list new titles on Cinemeta", e) }
+    if whole { let _ = c.store.put(ARRIVALS, std.bytes.of_str(core.json.encode(lists))) }
+    lists
+}
+
+/// The lists of `arrivals` kept on this machine when they are less than two days old.
+pub fn Catalog.kept_arrivals(c: Catalog) -> Option<core.Arrivals> needs { std.sys.Fs, std.sys.Clock } {
+    let (age, lists) = c.lists_kept()?
+    if age < ARRIVALS_MEANWHILE && c.online { .Some(lists) } else { .None }
+}
+
+/// The lists kept last, and how long ago.
+fn Catalog.lists_kept(c: Catalog) -> Option<(u64, core.Arrivals)> needs { std.sys.Fs, std.sys.Clock } {
+    let kept: Kept = c.store.get(ARRIVALS)?
+    let read: Option<core.Arrivals> = try core.json.decode_bytes<core.Arrivals>(kept.bytes)
+    .Some((kept.age(), read?))
+}
+
+fn newest_first(move all: Vec<core.Arrival>) -> Vec<core.Arrival> {
+    all.sort_by({ a, b => b.at.cmp(a.at) })
+    move all
+}
+
+/// The most popular of `listed` that came out between `since` and `now`, newest first.
+fn out_between(listed: Vec<Listed>, since: i64, now: i64) -> Vec<Listed> {
+    let recent = [l.clone() for l in listed if l.out is .Some(at) && at > since && at <= now]
+    recent.sort_by({ a, b => if a.popularity > b.popularity { .Less } else if a.popularity < b.popularity { .Greater } else { .Equal } })
+    recent.truncate(MOST_ARRIVALS)
+    recent.sort_by({ a, b => (b.out ?? 0).cmp(a.out ?? 0) })
+    recent
+}
+
+/// What came out lately by Cinemeta's catalogues of this year and, until spring, last year.
+fn Catalog.newest(c: Catalog, kind: core.TitleKind, now: i64, until: u64) -> Result<Vec<core.Arrival>, FetchError> needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let since = now - NEW_FOR
+    let years: Vec<str> = [year_of(now)]
+    if year_of(since) != years[0] { years.push(year_of(since)) }
+    let asked: Vec<Result<cinemeta.Listing, FetchError>> = []
+    scope {
+        let tasks: Vec<std.tasks.Task<Result<cinemeta.Listing, FetchError>, std.tasks.NoError>> = []
+        for year in years {
+            for i in 0..YEAR_PAGES { tasks.push(fork { c.page(Page { kind, catalog: "year", genre: .Some("$year"), skip: i * 50 }, .None, until) }) }
+        }
+        for t in move tasks { asked.push(std.tasks.Task.join_ok(move t)) }
+    }
+    let listed: Vec<Listed> = []
+    for page in asked {
+        if page is .Err(e) { return .Err(e.clone()) }
+        for l in titles_of(page) { listed.push(l.clone()) }
+    }
+    let recent = out_between(each_once(listed), since, now)
+    let _ = c.remember(recent)
+    .Ok([core.Arrival { title: l.card.clone(), at: l.out ?? 0 } for l in recent])
+}
+
+fn date_of(unix: i64) -> str { core.units.timestamp(unix)[0..10].clone() }
+fn year_of(unix: i64) -> str { core.units.timestamp(unix)[0..4].clone() }
+
+/// The series on this week's schedules, American television's and streaming services', each once and the most followed first.
+fn Catalog.airing(c: Catalog, now: i64, until: u64) -> Result<Vec<tvmaze.Airing>, FetchError> needs { Web, std.sys.Clock, std.tasks.Tasks } {
+    let asks: Vec<str> = []
+    for i in 0..SCHEDULE_DAYS {
+        let date = date_of(now - i.to_i64() * DAY_SECONDS)
+        asks.push("schedule?country=US&date=$date")
+        asks.push("schedule/web?date=$date")
+    }
+    let all: Vec<tvmaze.Airing> = []
+    let failed: Option<FetchError> = .None
+    scope {
+        let tasks: Vec<std.tasks.Task<Result<Vec<tvmaze.Airing>, FetchError>, std.tasks.NoError>> = []
+        for lane in 0..SCHEDULES_AT_ONCE { tasks.push(fork { c.schedules(asks, lane, until) }) }
+        for t in move tasks { match std.tasks.Task.join_ok(move t) { .Ok(some) => for a in some { all.push(a.clone()) }, .Err(e) => failed = .Some(e.clone()) } }
+    }
+    if failed is .Some(e) { return .Err(e.clone()) }
+    .Ok(by_weight(all))
+}
+
+/// Each series once, the most followed first. One is at its premiere when any of its episodes is.
+fn by_weight(all: Vec<tvmaze.Airing>) -> Vec<tvmaze.Airing> {
+    let at: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let out: Vec<tvmaze.Airing> = []
+    for a in all {
+        if at.get_cloned(a.id.text()) is .Some(i) { if a.premiere { out[i].premiere = true }; continue }
+        at.insert(a.id.text(), out.len())
+        out.push(a.clone())
+    }
+    out.sort_by({ a, b => b.weight.cmp(a.weight) })
+    out
+}
+
+/// Every `SCHEDULES_AT_ONCE`th of `asks`, one after another.
+fn Catalog.schedules(c: Catalog, asks: Vec<str>, lane: u64, until: u64) -> Result<Vec<tvmaze.Airing>, FetchError> needs { Web, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        let all: Vec<tvmaze.Airing> = []
+        for i in 0..asks.len() {
+            if i % SCHEDULES_AT_ONCE != lane { continue }
+            let body = fetch(Ask { url: at(c.tvmaze, asks[i]), agent: .Browser, cap: LARGEST_SCHEDULE, until })?
+            for a in tvmaze.airings(body) catch { e => fail FetchError.Decode(e.why.clone()) } { all.push(a.clone()) }
+        }
+        all
+    }
+}
+
+/// What Cinemeta says of the series in `airing`: those with an episode in the last week, those that began in it, and whether it
+/// answered for all of them by `until`.
+fn Catalog.looked_up(c: Catalog, airing: Vec<tvmaze.Airing>, now: i64, until: u64) -> (Vec<core.Arrival>, Vec<core.Arrival>, bool) needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let asked: Vec<tvmaze.Airing> = []
+    for i in 0..airing.len() { if i < MOST_LOOKED_UP || airing[i].premiere && airing[i].weight >= FOLLOWED { asked.push(airing[i].clone()) } }
+    let found: Vec<Option<core.Arrival>> = [.None for _ in asked]
+    let answered = true
+    scope {
+        let tasks: Vec<std.tasks.Task<(Vec<(u64, core.Arrival)>, bool), std.tasks.NoError>> = []
+        for lane in 0..LOOKUPS_AT_ONCE { tasks.push(fork { c.latest_of(asked, lane, now, until) }) }
+        for t in move tasks {
+            let (some, all) = std.tasks.Task.join_ok(move t)
+            for (i, arrival) in some { found[i] = .Some(arrival.clone()) }
+            answered = answered && all
+        }
+    }
+    let episodes: Vec<core.Arrival> = []
+    let premieres: Vec<core.Arrival> = []
+    for i in 0..asked.len() {
+        if found[i] is .Some(a) {
+            if i < MOST_LOOKED_UP { episodes.push(a.clone()) }
+            if asked[i].weight >= FOLLOWED && a.episode == .Some(core.Episode { season: 1, episode: 1 }) { premieres.push(core.Arrival { episode: .None, ..a.clone() }) }
+        }
+    }
+    (episodes, premieres, answered)
+}
+
+/// The latest episode of every `LOOKUPS_AT_ONCE`th of `asked`, by its place there, and whether Cinemeta answered for each.
+fn Catalog.latest_of(c: Catalog, asked: Vec<tvmaze.Airing>, lane: u64, now: i64, until: u64) -> (Vec<(u64, core.Arrival)>, bool) needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let out: Vec<(u64, core.Arrival)> = []
+    let answered = true
+    for i in 0..asked.len() {
+        if i % LOOKUPS_AT_ONCE != lane { continue }
+        if std.sys.Clock.now() >= until { return (out, false) }
+        let details: Result<core.TitleDetails, core.Error> = try c.title(asked[i].id)
+        match details {
+            .Ok(d) => if core.latest_episode(d, now) is .Some(a) { out.push((i, a)) },
+            // A series it does not know is an answer.
+            .Err(e) => if e.code != core.ErrorCode.NotFound { answered = false },
+        }
+    }
+    (out, answered)
+}
