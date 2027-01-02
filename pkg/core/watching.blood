@@ -104,6 +104,26 @@ pub fn first_aired(details: TitleDetails, now: i64) -> Option<Episode> {
     if list.is_empty() { .None } else { .Some(list[0]) }
 }
 
+/// How long an episode is new, in seconds.
+pub const NEW_EPISODE_FOR: i64 = 7 * 86_400
+
+/// The episode of a series that aired last, when that was in the last week. When the whole of its season began then, its first.
+pub fn latest_episode(details: TitleDetails, now: i64) -> Option<Arrival> {
+    let latest: Option<Arrival> = .None
+    for s in details.seasons {
+        if s.number == 0 { continue }
+        let first: Option<Arrival> = .None
+        for e in s.episodes {
+            let at = e.aired ?? continue
+            if at > now || at <= now - NEW_EPISODE_FOR { continue }
+            let arrival = Arrival { title: details.card.clone(), episode: .Some(e.episode), at }
+            if e.episode.episode == 1 { first = .Some(arrival.clone()) }
+            latest = if first.is_some() { first.clone() } else { .Some(arrival) }
+        }
+    }
+    latest
+}
+
 /// What of a title to play: an unfinished film or episode to resume, or else the first aired episode after the
 /// one finished last that is not finished too. None when the film is finished or the series is caught up.
 /// Specials, in season 0, never come next. An episode the catalog does not list, or that has not aired, counts

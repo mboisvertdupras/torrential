@@ -94,3 +94,16 @@ test "an episode the catalog does not list or that has not aired is never resume
         assert after(series, [done("tt0903747:1:1", 10)?, stopped(video, 300.0, .Some(2820.0), 20)?]) == "tt0903747:1:2"
     }
 }
+
+fn ago(days: i64) -> Option<i64> { .Some(NOW - days * 86400) }
+
+fn latest(seasons: Vec<Season>) -> str fails { Error } {
+    match latest_episode(title(card("tt0903747", .Series, "Breaking Bad", 2008)?, seasons), NOW) { .Some(a) => "${(a.episode ?? Episode { season: 0, episode: 0 }).text()} ${NOW - a.at}", .None => "" }
+}
+
+test "a new episode aired in the last week, and a season that began in it shows from its first" {
+    assert latest([season(1, [ago(900), ago(800)]), season(2, [ago(10), ago(3), ago(-4), .None])])? == "S02E02 259200"
+    assert latest([season(1, [ago(900)]), season(2, [ago(3), ago(3), ago(1)])])? == "S02E01 259200"
+    // Specials, last month's episodes, and those to come are not new.
+    assert latest([season(0, [ago(1)]), season(1, [ago(30), ago(7), ago(-1)])])? == ""
+}
