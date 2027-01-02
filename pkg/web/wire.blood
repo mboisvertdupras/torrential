@@ -240,7 +240,7 @@ fn Reader.one_of(mut r: Reader, v: u32, words: str) -> u64 {
 
 pub fn need<T: Wire>(mut r: Reader, v: u32, name: str) -> T { Wire.of(mut r, r.member(v, name)) }
 
-fn maybe<T: Wire>(mut r: Reader, v: u32, name: str) -> Option<T> {
+pub fn maybe<T: Wire>(mut r: Reader, v: u32, name: str) -> Option<T> {
     let at = r.member(v, name)
     if r.there(at) { .Some(Wire.of(mut r, at)) } else { .None }
 }
@@ -352,6 +352,14 @@ impl Wire for web.api.Readiness { fn of(mut r: Reader, v: u32) -> web.api.Readin
 impl Wire for core.TitleCard {
     fn of(mut r: Reader, v: u32) -> core.TitleCard {
         core.TitleCard { id: need(mut r, v, "id"), kind: need(mut r, v, "kind"), name: need(mut r, v, "name"), year: maybe(mut r, v, "year"), rating: maybe(mut r, v, "rating") }
+    }
+}
+impl Wire for core.Arrival {
+    fn of(mut r: Reader, v: u32) -> core.Arrival { core.Arrival { title: need(mut r, v, "title"), episode: maybe(mut r, v, "episode"), at: need(mut r, v, "at") } }
+}
+impl Wire for core.Arrivals {
+    fn of(mut r: Reader, v: u32) -> core.Arrivals {
+        core.Arrivals { films: need(mut r, v, "films"), series: need(mut r, v, "series"), episodes: need(mut r, v, "episodes"), offline: maybe(mut r, v, "offline") }
     }
 }
 impl Wire for core.Episode {

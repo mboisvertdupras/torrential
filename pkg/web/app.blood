@@ -43,6 +43,7 @@ pub enum Msg {
     /// The engine answered about a title.
     TitleRead { id: str },
     Home(HomeMsg),
+    Browse(BrowseMsg),
     Cinema(CinemaMsg),
     Title(TitleMsg),
     Torrents(TorrentsMsg),
@@ -68,6 +69,8 @@ pub enum Piece {
     /// The home page's rows and the grid in Search.
     Rows,
     Matches,
+    /// The titles on the Browse page.
+    Browse,
     /// A title's page under the header.
     Details,
     Episodes,
@@ -123,6 +126,7 @@ pub struct App {
     remotes: Remotes = Remotes {}
     kept: Kept = Kept {}
     home: HomePage = HomePage {}
+    browse: BrowsePage = BrowsePage {}
     title: TitleView = TitleView {}
     background: str = ""
     lens: f64 = -1.0
@@ -236,6 +240,7 @@ fn update(mut a: App, move msg: Msg, ev: web.js.Val, move reply: web.api.Reply) 
         .Remotes(m) => a.remotes_heard(move m, ev, reply),
         .TitleRead { id } => a.title_read(id, reply),
         .Home(m) => a.home_heard(move m, ev, reply),
+        .Browse(m) => a.browse_heard(m, ev, reply),
         .Cinema(m) => a.cinema_heard(m, ev),
         .Title(m) => a.title_heard(move m, ev, reply),
         .Torrents(m) => a.torrents_heard(move m, ev),
@@ -273,7 +278,7 @@ fn key(mut a: App, ev: web.js.Val) needs { Page } {
             a.home_heard(.Open, ev, .Broken)
             return
         }
-        if !a.tv && (a.home.open || a.route is .Home { .. } | .Title { .. }) { a.remote_pressed(ev) }
+        if !a.tv && (a.home.open || a.route is .Home { .. } | .Browse { .. } | .Title { .. }) { a.remote_pressed(ev) }
     }
     match a.route {
         .Torrents { .. } => {
@@ -355,6 +360,7 @@ fn arrive(mut a: App) needs { Page } {
         a.route = route
         match a.route {
             .Home { .. } => a.home_asked(),
+            .Browse { .. } => a.browse_asked(),
             .Torrents { .. } => a.torrents_asked(),
             _ => {}
         }
@@ -381,6 +387,7 @@ fn arrive(mut a: App) needs { Page } {
     a.moving = true
     a.picker_leave()
     match a.route {
+        .Browse { .. } => a.browse_leave(),
         .Devices => a.devices_leave(),
         .Torrents { .. } => a.torrents_leave(),
         .Play { .. } | .Watch { .. } => a.player_leave(),
@@ -422,6 +429,7 @@ fn mounted(mut a: App) needs { Page } {
     }
     match a.route {
         .Home { .. } => a.home_mounted(),
+        .Browse { .. } => a.browse_asked(),
         .Title { .. } => a.title_mounted(),
         .Torrents { .. } => a.torrents_mounted(),
         .Downloads => a.downloads_mounted(),
@@ -435,6 +443,7 @@ fn mounted(mut a: App) needs { Page } {
 fn view(a: App) -> Vec<web.dom.Node> needs { Page } {
     let page = match a.route {
         .Home { .. } => home_view(a),
+        .Browse { .. } => browse_view(a),
         .Title { id, .. } => title_view(a, id),
         .Torrents { query, everything } => torrents_view(a, query, everything),
         .Downloads => downloads_view(a),
@@ -453,6 +462,7 @@ pub fn part_view(a: App, part: Piece) -> web.dom.Node needs { Page } {
     match part {
         .Rows => home_rows(a),
         .Matches => search_matches(a.home),
+        .Browse => browse_grid(a.browse),
         .Details => details_view(a),
         .Episodes => episodes_view(a),
         .Results => results_view(a),

@@ -1,0 +1,132 @@
+/// Everything popular, by genre, as far down as a person cares to go.
+namespace web
+
+/// Cinemeta's genres of films. Series have the same and `SERIES_GENRES`.
+const GENRES: [str; 19] = [
+    "Action", "Adventure", "Animation", "Biography", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History", "Horror",
+    "Mystery", "Romance", "Sci-Fi", "Sport", "Thriller", "War", "Western",
+]
+const SERIES_GENRES: [str; 3] = ["Reality-TV", "Talk-Show", "Game-Show"]
+
+@derive(Copy)
+pub enum BrowseMsg {
+    /// A page came, the first when `from` is 0.
+    Page { from: u32 },
+    More,
+    Again,
+    /// The link of the genre shown is on the page. On a phone it can be off to the side.
+    Chosen,
+}
+
+pub struct BrowsePage {
+    kind: core.TitleKind = .Film
+    genre: str = ""
+    titles: Vec<core.TitleCard> = []
+    /// Where the next page starts.
+    next: Option<u32> = .None
+    request: u32 = 0
+    error: Option<web.api.Error> = .None
+    offline: bool = false
+    /// The card that takes the focus once it is there: the first new one, for who asked for more with a key.
+    focus: Option<u64> = .None
+    turn: u64 = 1
+}
+
+struct Browsed { titles: Vec<core.TitleCard>, next: Option<u32>, offline: bool }
+
+impl web.wire.Wire for Browsed {
+    fn of(mut r: web.wire.Reader, v: u32) -> Browsed {
+        Browsed { titles: web.wire.need(mut r, v, "titles"), next: web.wire.maybe(mut r, v, "next"), offline: web.wire.maybe<bool>(mut r, v, "offline") ?? false }
+    }
+}
+
+/// Shows the kind and genre of the address. Coming back to them finds the titles that were there.
+fn App.browse_asked(mut a: App) needs { Page } {
+    let (kind, genre) = match a.route { .Browse { kind, genre } => (kind, genre.clone()), _ => return }
+    name_tab("${if genre.is_empty() { "Browse" } else { genre }} · torrential")
+    if a.browse.kind == kind && a.browse.genre == genre && !a.browse.titles.is_empty() { return }
+    a.stop(a.browse.request)
+    a.browse = BrowsePage { kind, genre, turn: a.browse.turn + 1 }
+    a.browse_ask(0)
+}
+
+fn App.browse_ask(mut a: App, from: u32) needs { Page } {
+    a.browse.turn += 1
+    a.browse.error = .None
+    let kind = a.browse.kind.word()
+    let genre = if a.browse.genre.is_empty() { "" } else { "&genre=${web.text.form(a.browse.genre)}" }
+    a.browse.request = a.ask("/api/browse?kind=$kind$genre&skip=$from", .Browse(.Page { from }))
+}
+
+/// The request for more ends with the page.
+fn App.browse_leave(mut a: App) { a.browse.request = 0 }
+
+fn App.browse_heard(mut a: App, m: BrowseMsg, ev: web.js.Val, reply: web.api.Reply) needs { Page } {
+    match m {
+        .More => if a.browse.request == 0 && a.browse.next is .Some(from) {
+            a.browse.focus = if a.tv || ev.get("currentTarget").is(":focus-visible") { .Some(a.browse.titles.len()) } else { .None }
+            a.browse_ask(from)
+        },
+        .Chosen => {
+            a.quiet = true
+            let list = ev.get("parentElement")
+            list.set("scrollLeft", web.js.num(ev.get_number("offsetLeft") - list.get_number("clientWidth") / 2.0))
+        }
+        .Again => a.browse_ask(a.browse.next ?? 0),
+        .Page { from } => {
+            a.browse.request = 0
+            a.browse.turn += 1
+            match (try reply.read<Browsed>()) {
+                .Ok(page) => {
+                    // The list can move between two pages, which then share a title.
+                    for c in page.titles { if from == 0 || a.browse.titles.find_index({ t => t.id == c.id }).is_none() { a.browse.titles.push(c.clone()) } }
+                    a.browse.next = page.next
+                    a.browse.offline = page.offline
+                }
+                .Err(error) => a.browse.error = .Some(error),
+            }
+        }
+    }
+}
+
+fn browse_grid(b: BrowsePage) -> web.dom.Node needs { Page } {
+    let items: Vec<web.dom.Node> = []
+    for i in 0..b.titles.len() {
+        let card = poster(b.titles[i])
+        items.push(if b.focus == .Some(i) { card.with(ready(.Focus)) } else { card })
+    }
+    let busy = b.request != 0
+    if busy && b.titles.is_empty() { for _ in 0..18 { items.push(coming()) } }
+    let after = if b.error is .Some(e) { [complaint(e, "none"), press("quiet more", .Browse(.Again), [], [txt("Try again")])] }
+        else if b.offline && (b.titles.is_empty() || b.next.is_some()) { [say("p", "none", "Title lookups are turned off in config.yaml."), none()] }
+        else if b.next.is_some() { [press("quiet more", .Browse(.More), [set("aria-busy", word(busy))], [txt(if busy { "Loading…" } else { "Show more" })]), none()] }
+        else if b.titles.is_empty() && !busy { [say("p", "none", "Nothing is listed here."), none()] }
+        else { [none(), none()] }
+    div("", [el("div", "posters", [set("aria-busy", word(busy))], items), div("after", after)])
+}
+
+fn browse_view(a: App) -> web.dom.Node needs { Page } {
+    let b = a.browse
+    let genres: Vec<web.dom.Node> = [genre_link(b, "", "All")]
+    for g in GENRES { genres.push(genre_link(b, g, g)) }
+    if b.kind == .Series { for g in SERIES_GENRES { genres.push(genre_link(b, g, if g == "Reality-TV" { "Reality" } else if g == "Talk-Show" { "Talk show" } else { "Game show" })) } }
+    el("main", "cinema browse", [set("id", "view")], [
+        box("header", "", [
+            say("h1", "", "Browse"),
+            el("nav", "kinds", [set("aria-label", "Films or shows")], [kind_link(b, .Film, "Films"), kind_link(b, .Series, "Shows")]),
+        ]),
+        el("nav", "genres", [set("aria-label", "Genres")], genres),
+        part("div", "titles", .Browse, b.turn, 0),
+    ])
+}
+
+fn kind_link(b: BrowsePage, kind: core.TitleKind, name: str) -> web.dom.Node needs { Page } {
+    let genre = if kind == .Film && SERIES_GENRES.find_index({ g => g == b.genre }).is_some() { "" } else { b.genre.clone() }
+    link_to(web.route.browse(kind, genre), true, "", [set_if(b.kind == kind, "aria-current", "page")], [txt(name)])
+}
+
+fn genre_link(b: BrowsePage, genre: str, name: str) -> web.dom.Node needs { Page } {
+    link_to(web.route.browse(b.kind, genre), true, "", [
+        set_if(b.genre == genre, "aria-current", "page"), if b.genre == genre { ready(.Browse(.Chosen)) } else { web.dom.NO },
+    ], [txt(name)]).keyed(name)
+}
