@@ -10,6 +10,8 @@ const ALIASES: str = "aliases"
 const LANGUAGES: str = "languages"
 /// The folder of pictures, and of the misses remembered for a day.
 const PICTURES: str = "pictures"
+/// The folder of Cinemeta's catalogues, a file a page.
+const POPULAR: str = "popular"
 /// The folder of the official listing pages.
 const PAGES: str = "pages"
 

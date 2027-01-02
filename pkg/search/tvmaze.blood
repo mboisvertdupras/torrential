@@ -1,0 +1,38 @@
+/// TVmaze's schedules: which series have an episode on a day. Nothing else sees its JSON.
+namespace search.tvmaze
+
+/// A series with an episode on some day.
+@derive(Eq, Show)
+pub struct Airing {
+    pub id: core.TitleId
+    /// How much TVmaze's people follow it, 0 to 100.
+    pub weight: u64
+    /// The episode is the first of the series.
+    pub premiere: bool
+}
+
+fn text(v: search.json.Value, name: str) -> str { match v.member(name) { .Some(.Text(s)) => s.clone(), _ => "" } }
+
+fn whole(v: search.json.Value, name: str) -> Option<u64> { match v.member(name) { .Some(.Number(.Whole(n))) => .Some(n), _ => .None } }
+
+/// The series of a day's schedule with an IMDb ID, one entry an episode. Leaves out talk, news, sport and reality shows,
+/// what airs on most days, such as a soap, and specials.
+pub fn airings(body: [u8]) -> Vec<Airing> fails { search.Unread } {
+    let r = search.json.Reader.new(body)
+    let entries: Vec<search.json.Value> = []
+    r.list()?
+    while r.more()? { entries.push(r.value()?) }
+    r.end()?
+    [a for e in entries if airing(e) is .Some(a)]
+}
+
+fn airing(e: search.json.Value) -> Option<Airing> {
+    // A schedule of streaming services holds the series one level deeper.
+    let show = match e.member("_embedded") { .Some(more) => more.member("show")?, .None => e.member("show")? }
+    let kind = text(show, "type")
+    if kind != "Scripted" && kind != "Animation" && kind != "Documentary" { return .None }
+    if show.member("schedule") is .Some(schedule) && schedule.member("days") is .Some(.List(days)) && days.len() > 3 { return .None }
+    let number = whole(e, "number")?
+    let id = core.TitleId.of_text(text(show.member("externals")?, "imdb"))?
+    .Some(Airing { id, weight: whole(show, "weight") ?? 0, premiere: number == 1 && whole(e, "season") == .Some(1) })
+}

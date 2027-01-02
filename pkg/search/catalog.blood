@@ -26,7 +26,8 @@ const LANGUAGES_FOR: u64 = 30 * DAY
 const NO_LANGUAGES_FOR: u64 = DAY
 const LANGUAGES_BUDGET: u64 = 1 << 20
 const LOOKUP_WITHIN: u64 = 8_000_000_000
-const LARGEST_LISTING: u64 = 1 << 20
+const LARGEST_LISTING: u64 = 2 << 20
+const POPULAR_BUDGET: u64 = 32 << 20
 /// A long-running series lists thousands of episodes.
 const LARGEST_DETAILS: u64 = 8 << 20
 const LARGEST_PICTURE: u64 = 5 << 20
@@ -89,6 +90,7 @@ pub struct Catalog {
     imdb: std.url.Url
     anilist: std.url.Url
     wikidata: std.url.Url
+    tvmaze: std.url.Url
     online: bool
     store: Store
     /// The kind and poster address of each title recent searches listed, by its ID.
@@ -102,8 +104,9 @@ pub fn Catalog.new(config: CatalogConfig) -> Catalog fails { core.Error } {
     let imdb = endpoint(config.imdb_endpoint ?? imdb.BASE, "IMDb")?
     let anilist = plain_endpoint(config.anilist_endpoint ?? ANILIST, "AniList")?
     let wikidata = plain_endpoint(config.wikidata_endpoint ?? WIKIDATA, "Wikidata")?
+    let tvmaze = endpoint(config.tvmaze_endpoint ?? TVMAZE, "TVmaze")?
     Catalog {
-        picture_from: PictureFrom { mirror }, cinemeta, imdb, anilist, wikidata, online: config.online, store: Store.new(config.cache_dir)
+        picture_from: PictureFrom { mirror }, cinemeta, imdb, anilist, wikidata, tvmaze, online: config.online, store: Store.new(config.cache_dir)
         listed: std.sync.Mutex.new<std.BTreeMap<str, Remarks>>(std.BTreeMap.new())
     }
 }
@@ -301,7 +304,7 @@ fn Catalog.listing(c: Catalog, kind: core.TitleKind, words: str, until: u64) -> 
     try {
         let url = at(c.cinemeta, "catalog/${cinemeta.segment(kind)}/top/search=${percent_all(as_asked(words))}.json")
         let body = fetch(Ask { url, agent: .Browser, cap: LARGEST_LISTING, until })?
-        cinemeta.listing(body, kind, .None) catch { e => fail FetchError.Decode(e.why.clone()) }
+        (cinemeta.listing(body, kind, .None) catch { e => fail FetchError.Decode(e.why.clone()) }).titles
     }
 }
 
@@ -316,37 +319,69 @@ pub struct Popular {
 pub fn Catalog.popular(c: Catalog, genre: Option<str>) -> Popular needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
     let until = std.sys.Clock.now() + LOOKUP_WITHIN
     let (films, series) = scope {
-        let films = fork { c.top(.Film, genre, until) }
-        let series = fork { c.top(.Series, genre, until) }
+        let films = fork { c.page(Page { kind: .Film }, genre, until) }
+        let series = fork { c.page(Page { kind: .Series }, genre, until) }
         (std.tasks.Task.join_ok(move films), std.tasks.Task.join_ok(move series))
     }
     if films is .Err(e) && series is .Err(_) { fail cannot("list popular titles on Cinemeta", e) }
     Popular {
-        films: c.remember(each_once(or_none(films))), series: c.remember(each_once(or_none(series))),
+        films: c.remember(each_once(titles_of(films))), series: c.remember(each_once(titles_of(series))),
         offline: if c.online { .None } else { .Some(true) },
     }
 }
 
-/// Keep the whole listing, so a title page can also ask for just its genre without another trip to Cinemeta.
-fn Catalog.top(c: Catalog, kind: core.TitleKind, genre: Option<str>, until: u64) -> Result<Vec<Listed>, FetchError>
+fn titles_of(page: Result<cinemeta.Listing, FetchError>) -> Vec<Listed> { match page { .Ok(p) => p.titles.clone(), .Err(_) => [] } }
+
+/// A page of one of Cinemeta's catalogues: `top` by popularity, or `year`, whose genres are years. About 50 titles each.
+@derive(Eq, Show)
+struct Page { kind: core.TitleKind, catalog: str = "top", genre: Option<str> = .None, skip: u32 = 0 }
+
+fn Page.path(p: Page) -> str {
+    let extra: Vec<str> = []
+    if p.genre is .Some(g) { extra.push("genre=${percent_all(g)}") }
+    if p.skip > 0 { extra.push("skip=${p.skip}") }
+    if extra.is_empty() { p.catalog.clone() } else { "${p.catalog}/${core.text.join(extra, "&")}" }
+}
+
+/// Keeps the whole page, so a title page can also ask the first for just its genre, `only`, without another trip to Cinemeta.
+fn Catalog.page(c: Catalog, page: Page, only: Option<str>, until: u64) -> Result<cinemeta.Listing, FetchError>
     needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    let segment = cinemeta.segment(kind)
-    let name = "popular/$segment.json"
-    let stale: Option<Vec<Listed>> = .None
+    let segment = cinemeta.segment(page.kind)
+    let name = "$POPULAR/$segment-${core.text.join(core.text.split(page.path(), "/"), "-")}.json"
+    let stale: Option<cinemeta.Listing> = .None
     if c.store.get(name) is .Some(kept) {
-        stale = try cinemeta.listing(kept.bytes, kind, genre)
-        if stale is .Some(cards) && kept.age() < FRESH_FOR { return .Ok(cards.clone()) }
+        stale = try cinemeta.listing(kept.bytes, page.kind, only)
+        if stale is .Some(listing) && kept.age() < FRESH_FOR { return .Ok(listing.clone()) }
     }
-    if !c.online { return .Ok(stale ?? []) }
-    let fresh: Result<Vec<Listed>, FetchError> = try {
-        let url = at(c.cinemeta, "catalog/$segment/top.json")
+    if !c.online { return .Ok(stale ?? cinemeta.Listing {}) }
+    let fresh: Result<cinemeta.Listing, FetchError> = try {
+        let url = at(c.cinemeta, "catalog/$segment/${page.path()}.json")
         let body = fetch(Ask { url, agent: .Browser, cap: LARGEST_LISTING, until })?
-        let cards = cinemeta.listing(body, kind, genre) catch { e => fail FetchError.Decode(e.why.clone()) }
+        let listing = cinemeta.listing(body, page.kind, only) catch { e => fail FetchError.Decode(e.why.clone()) }
         let _ = c.store.put(name, body)
-        cards
+        c.store.trim(POPULAR, POPULAR_BUDGET)
+        listing
     }
-    if fresh is .Err(_) && stale is .Some(cards) { return .Ok(cards.clone()) }
+    if fresh is .Err(_) && stale is .Some(listing) { return .Ok(listing.clone()) }
     fresh
+}
+
+@derive(core.Wire)
+pub struct Browsed {
+    pub titles: Vec<core.TitleCard>
+    /// Where the next page starts. None on the last.
+    pub next: Option<u32>
+    @core.Wire(omit_empty: true) pub offline: Option<bool> = .None
+}
+
+/// The popular titles of `kind`, or of one of its genres, from the `skip`th on. The pages start every 50 titles, and a few are short of it.
+pub fn Catalog.browse(c: Catalog, kind: core.TitleKind, genre: Option<str>, skip: u32) -> Browsed needs { Web, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
+    let got = c.page(Page { kind, genre: genre.clone(), skip }, .None, std.sys.Clock.now() + LOOKUP_WITHIN)
+    if got is .Err(e) { fail cannot("list popular titles on Cinemeta", e) }
+    Browsed {
+        titles: c.remember(each_once(titles_of(got))), next: if got is .Ok(p) && p.more { .Some(skip + 50) } else { .None },
+        offline: if c.online { .None } else { .Some(true) },
+    }
 }
 
 /// The cards of `listed`, remembering each title's kind and poster address so its details and poster need no second

@@ -198,8 +198,8 @@ test "fuzz: any JSON is read or refused" (seed: u64) {
             if rows is .Ok(all) { assert all.len() <= body.len() }
             let title: Result<Option<cinemeta.Described>, Unread> = try { cinemeta.described(body, title_id("tt0063350"))? }
             if title is .Ok(.Some(d)) { assert d.details.card.id == title_id("tt0063350") }
-            let cards: Result<Vec<Listed>, Unread> = try { cinemeta.listing(body, .Film, .Some("Drama"))? }
-            if cards is .Ok(all) { assert all.len() <= body.len() }
+            let cards: Result<cinemeta.Listing, Unread> = try { cinemeta.listing(body, .Film, .Some("Drama"))? }
+            if cards is .Ok(all) { assert all.titles.len() <= body.len() }
             let caps: Result<Vec<core.IndexerCategory>, indexers.Problem> = try { indexers.caps(body)? }
             assert caps is .Err(_)
         }

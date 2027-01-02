@@ -39,9 +39,9 @@ pub fn Pictures.address(p: Pictures, kind: core.ArtKind) -> Option<std.url.Url> 
 
 // ---- a title as Cinemeta writes it ----
 
-const META: [str; 15] = [
+const META: [str; 17] = [
     "id", "type", "name", "releaseInfo", "year", "imdbRating", "description", "genres", "runtime", "cast", "country", "poster",
-    "background", "logo", "videos",
+    "background", "logo", "videos", "released", "popularity",
 ]
 const VIDEO: [str; 10] = [
     "season", "episode", "number", "name", "title", "released", "firstAired", "overview", "description", "thumbnail",
@@ -104,6 +104,8 @@ struct Meta {
     background: Option<str>
     logo: Option<str>
     videos: Vec<search.json.Value>
+    released: Option<str>
+    popularity: Option<str>
 }
 
 fn Meta.read(v: search.json.Value) -> Meta fails { Odd } {
@@ -124,6 +126,8 @@ fn Meta.read(v: search.json.Value) -> Meta fails { Odd } {
         background: text(f[12])?,
         logo: text(f[13])?,
         videos: match f[14] { .Null => [], .List(items) => items.clone(), _ => fail Odd {} },
+        released: text(f[15])?,
+        popularity: loose(f[16])?,
     }
 }
 
@@ -145,30 +149,49 @@ fn Meta.card(m: Meta, kind: core.TitleKind) -> Option<core.TitleCard> {
     })
 }
 
+/// When a film came out, or the first episode of a series aired.
+fn Meta.out(m: Meta, kind: core.TitleKind) -> Option<i64> {
+    if kind == core.TitleKind.Film { return match m.released { .Some(at) => search.dates.rfc3339(at), .None => .None } }
+    for v in m.videos {
+        let read: Option<Option<Video>> = try Video.read(v)
+        if read is .Some(.Some(video)) { if video.info.episode == (core.Episode { season: 1, episode: 1 }) { return video.info.aired } }
+    }
+    .None
+}
+
 // ---- answers ----
 
-const LISTING: [str; 1] = ["metas?"]
+/// A page of a catalogue, and whether another follows.
+@derive(Eq, Show)
+pub struct Listing { pub titles: Vec<search.Listed> = [], pub more: bool = false }
+
+const LISTING: [str; 2] = ["metas?", "hasMore?"]
 const ANSWER: [str; 1] = ["meta?"]
 
-/// The titles of a search answer in Cinemeta's order. A title without a title ID or a name is left out.
-pub fn listing(body: [u8], kind: core.TitleKind, genre: Option<str>) -> Vec<search.Listed> fails { search.Unread } {
+/// The titles of a search or a page in Cinemeta's order. A title without a title ID or a name is left out.
+pub fn listing(body: [u8], kind: core.TitleKind, genre: Option<str>) -> Listing fails { search.Unread } {
     let r = search.json.Reader.new(body)
     let metas: Vec<search.json.Value> = []
     r.object("Listing")?
-    while r.field("Listing", LISTING)?.is_some() {
+    let more = false
+    while r.field("Listing", LISTING)? is .Some(field) {
         if r.null()? { continue }
+        if field == 1 { more = r.value()? == .Bool(true); continue }
         r.list()?
         while r.more()? { metas.push(r.value()?) }
     }
     r.end()?
-    let out: Vec<search.Listed> = []
+    let titles: Vec<search.Listed> = []
     for v in metas {
         if Meta.of(v) is .Some(m) {
             if genre is .Some(g) && !m.genres.contains(g) { continue }
-            if m.card(kind) is .Some(card) { out.push(search.Listed { card, poster: address(m.poster) }) }
+            if m.card(kind) is .Some(card) {
+                let popularity: Option<f32> = try std.num.parse_f32(m.popularity ?? "")
+                titles.push(search.Listed { card, poster: address(m.poster), out: m.out(kind), popularity: (popularity ?? 0.0).to_f64() })
+            }
         }
     }
-    out
+    Listing { titles, more }
 }
 
 /// The title `id` as a details answer describes it. None when the answer names no such title, as Cinemeta's
