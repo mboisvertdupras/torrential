@@ -328,8 +328,8 @@ img[data-dark] { filter: brightness(0) invert(.94) sepia(.12); }
 .card:active .pic { transform: scale(.98); }
 
 .coming { pointer-events: none; }
-.coming > :is(.name, .sub) { height: 15px; border-radius: 5px; background: var(--raised); }
-.coming > .sub { width: 45%; height: 13px; margin-top: 8px; }
+.coming > :is(.name, .sub) { height: 15px; margin-top: 15px; border-radius: 5px; background: var(--raised); }
+.coming > .sub { width: 45%; height: 13px; margin: 8px 0 3.5px; }
 .row h2 { flex: none; }
 .note { color: var(--pencil); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
