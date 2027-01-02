@@ -162,7 +162,7 @@ The skill teaches Claude Code, Codex, Gemini CLI, Cursor, and other agents to us
 
 ## Settings
 
-`torrential setup` shows the screen torrential found on your computer and lets you change it. Films and shows play in the language they were made in. To always get another one when a source has it, run `torrential setup --language hindi`. Film and show details come from Cinemeta and IMDb, and the language each was made in comes from Wikidata, which is asked by the title's IMDb ID. An anime's other names, such as its romaji title, come from AniList, so releases named that way are found. Set everything else in `~/.config/torrential/config.yaml`, or `%LOCALAPPDATA%\torrential\config\config.yaml` on Windows:
+`torrential setup` shows the screen torrential found on your computer and lets you change it. Films and shows play in the language they were made in. To always get another one when a source has it, run `torrential setup --language hindi`. Film and show details come from Cinemeta and IMDb, and the language each was made in comes from Wikidata, which is asked by the title's IMDb ID. Popular and new titles come from Cinemeta too, and [TVmaze](https://www.tvmaze.com)'s schedules ([CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/)) say which series have new episodes. Neither is told what you watched or saved as a list: your own series are looked up on Cinemeta one at a time. An anime's other names, such as its romaji title, come from AniList, so releases named that way are found. Set everything else in `~/.config/torrential/config.yaml`, or `%LOCALAPPDATA%\torrential\config\config.yaml` on Windows:
 
 ```yaml
 downloads:
