@@ -13,6 +13,15 @@ layer ChosenTitles(real: Option<std.sync.Shared<search.Catalog>>): daemon.titles
     fn popular(genre: Option<str>) -> search.Popular fails { core.Error } {
         match real { .Some(t) => provide { daemon.titles.Catalog.Live(t) } { daemon.titles.Catalog.popular(genre)? }, .None => provide { daemon.fake.Films(true) } { daemon.titles.Catalog.popular(genre)? } }
     }
+    fn browse(kind: core.TitleKind, genre: Option<str>, skip: u32) -> search.Browsed fails { core.Error } {
+        match real { .Some(t) => provide { daemon.titles.Catalog.Live(t) } { daemon.titles.Catalog.browse(kind, genre, skip)? }, .None => provide { daemon.fake.Films(true) } { daemon.titles.Catalog.browse(kind, genre, skip)? } }
+    }
+    fn arrivals() -> core.Arrivals fails { core.Error } {
+        match real { .Some(t) => provide { daemon.titles.Catalog.Live(t) } { daemon.titles.Catalog.arrivals()? }, .None => provide { daemon.fake.Films(true) } { daemon.titles.Catalog.arrivals()? } }
+    }
+    fn kept_arrivals() -> Option<core.Arrivals> {
+        match real { .Some(t) => provide { daemon.titles.Catalog.Live(t) } { daemon.titles.Catalog.kept_arrivals() }, .None => provide { daemon.fake.Films(true) } { daemon.titles.Catalog.kept_arrivals() } }
+    }
     fn title(id: core.TitleId) -> core.TitleDetails fails { core.Error } {
         match real { .Some(t) => provide { daemon.titles.Catalog.Live(t) } { daemon.titles.Catalog.title(id)? }, .None => provide { daemon.fake.Films(true) } { daemon.titles.Catalog.title(id)? } }
     }

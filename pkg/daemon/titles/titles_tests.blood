@@ -99,3 +99,31 @@ test "a place follows what the player says and keeps it when the player lets go"
     // A player closing the video keeps its last place.
     assert place.position == .Some(600.5)
 }
+
+/// The new episodes of the person's own series on 2 May 2020, the day after the second season of Harbor Lights began.
+fn Titles.own_news(t: Titles) -> Vec<str> needs { Catalog, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
+    [core.title_name(a.title, a.episode) for a in t.own_episodes(1_588_377_600)?.0]
+}
+
+fn own_series(t: Titles) needs { Catalog, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
+    assert t.own_news()?.is_empty()
+    let harbor = Catalog.title(core.TitleId.parse("tt9999901")?)?.card
+    let saved: Result<(), core.Error> = t.shelf.with { mut s => try s.save_title(harbor, 1) }
+    saved?
+    assert t.own_news()? == ["Harbor Lights S02E01"]
+    t.finished("tt9999901:1:3", 10)?
+    assert t.own_news()? == ["Harbor Lights S02E01"]
+    // Seen already.
+    t.finished("tt9999901:2:1", 20)?
+    assert t.own_news()?.is_empty()
+}
+
+test "a saved or watched series' new episode is listed until the person has seen it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, daemon.fake.Films(true) } {
+        let dir = std.r#test.TempDir.with_prefix("titles")?
+        defer dir.close()?
+        let t = opened_at("${host.folder(dir)}/state.db")?
+        defer t.close()
+        own_series(t)?
+    }
+}

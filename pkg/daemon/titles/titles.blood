@@ -250,11 +250,8 @@ pub fn home(ctx: daemon.Ctx) -> core.Home needs { Catalog, std.sys.Fs, std.sys.C
     let recent: Result<Vec<core.Watched>, core.Error> = ctx.titles.shelf.with { mut s => try s.recent(CONTINUE_MOST) }
     let going_on: Vec<core.Continue> = []
     for one in recent? {
-        let id = one.video.title.clone()
-        let looked_up: Option<Result<core.TitleDetails, core.Error>> = before<Result<core.TitleDetails, core.Error>>(deadline, { => try Catalog.title(id) })
-        let known: Option<core.TitleDetails> = match looked_up { .Some(.Ok(d)) => .Some(d.clone()), .Some(.Err(_)) => .None, .None => Catalog.kept(id) }
-        let details = (known ?? continue).as_of(now)
-        let watched = ctx.titles.watched(id)?
+        let details = (details_by(deadline, one.video.title) ?? continue).as_of(now)
+        let watched = ctx.titles.watched(one.video.title)?
         let next = core.next(details, watched, now) ?? continue
         let episode: Option<core.EpisodeInfo> = match next.video.episode { .Some(e) => info_of(details, e), .None => .None }
         let duration: Option<f64> = .None
@@ -263,6 +260,57 @@ pub fn home(ctx: daemon.Ctx) -> core.Home needs { Catalog, std.sys.Fs, std.sys.C
     }
     let saved: Result<Vec<core.TitleCard>, core.Error> = ctx.titles.shelf.with { mut s => try s.saved() }
     core.Home { going_on, saved: saved? }
+}
+
+/// A title's details, or past `deadline` the copy of them kept on this machine.
+fn details_by(deadline: u64, id: core.TitleId) -> Option<core.TitleDetails> needs { Catalog, std.sys.Clock, std.tasks.Tasks } {
+    let looked_up: Option<Result<core.TitleDetails, core.Error>> = before<Result<core.TitleDetails, core.Error>>(deadline, { => try Catalog.title(id) })
+    match looked_up { .Some(.Ok(d)) => .Some(d.clone()), .Some(.Err(_)) => .None, .None => Catalog.kept(id) }
+}
+
+/// What came out lately, with the new episodes of the series the person watched or saved ahead of the others. One whose episodes
+/// they have all seen is left out. The catalog's lists say nothing of the person: their series are looked up one at a time, as
+/// for the home lists.
+pub fn arrivals(ctx: daemon.Ctx) -> core.Arrivals needs { Catalog, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
+    let listed: Result<core.Arrivals, core.Error> = .Ok(core.Arrivals {})
+    let own: Result<(Vec<core.Arrival>, Vec<core.TitleId>), core.Error> = .Ok(([], []))
+    scope {
+        let lists = fork { try new_to_all(ctx) }
+        own = try ctx.titles.own_episodes(daemon.log.now())
+        listed = lists.join_ok()
+    }
+    let (episodes, seen) = own?
+    if listed is .Err(e) && episodes.is_empty() { fail e.clone() }
+    let lists: core.Arrivals = match listed { .Ok(l) => l.clone(), .Err(_) => core.Arrivals {} }
+    for a in lists.episodes { if !seen.contains(a.title.id) { episodes.push(a.clone()) } }
+    core.Arrivals { episodes, ..lists }
+}
+
+/// The catalog's lists of what came out lately. Kept ones answer at once while newer ones are looked up for the next time.
+fn new_to_all(ctx: daemon.Ctx) -> core.Arrivals needs { Catalog } fails { core.Error } {
+    if Catalog.kept_arrivals() is .Some(lists) {
+        if !ctx.titles.later.with({ mut l => std.mem.replace<bool>(mut l.refreshing, true) }) { ctx.titles.put_off(.Arrivals) }
+        return lists
+    }
+    Catalog.arrivals()?
+}
+
+/// The new episodes of the series the person watched lately or saved, the latest first, and all of those series.
+fn Titles.own_episodes(t: Titles, now: i64) -> (Vec<core.Arrival>, Vec<core.TitleId>) needs { Catalog, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { core.Error } {
+    let deadline = std.sys.Clock.now() + t.timing.home
+    let recent: Result<Vec<core.Watched>, core.Error> = t.shelf.with { mut s => try s.recent(CONTINUE_MOST) }
+    let saved: Result<Vec<core.TitleCard>, core.Error> = t.shelf.with { mut s => try s.saved() }
+    let own = [w.video.title.clone() for w in recent? if w.video.episode.is_some()]
+    for c in saved? { if c.kind == core.TitleKind.Series && !own.contains(c.id) { own.push(c.id.clone()) } }
+    let episodes: Vec<core.Arrival> = []
+    for id in own {
+        let details = details_by(deadline, id) ?? continue
+        let latest = core.latest_episode(details, now) ?? continue
+        let watched = t.watched(id)?
+        if watched.is_empty() || core.next(details, watched, now).is_some() { episodes.push(latest) }
+    }
+    episodes.sort_by({ a, b => b.at.cmp(a.at) })
+    (episodes, own)
 }
 
 /// The releases of the film or episode `video` names, in the order a play tries them.

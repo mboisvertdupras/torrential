@@ -15,6 +15,14 @@ struct TitlesFound {
     @core.Wire(omit_empty: true) offline: Option<bool> = .None
 }
 
+/// `GET /api/browse`: a page of what is popular, from the `skip`th title on.
+fn browse(request: daemon.http.Request) -> str needs { daemon.titles.Catalog } fails { core.Error } {
+    let word = required(request, "kind")?
+    let kind: core.TitleKind = match word { "film" => .Film, "series" => .Series, _ => fail core.Error.new(.Usage, "$word is not a kind of title") }
+    let skip: u32 = match request.param("skip") { .Some(s) => core.text.parse_u32(s) ?? fail core.Error.new(.Usage, "skip=$s is not a number this route takes"), .None => 0 }
+    core.json.encode(daemon.titles.Catalog.browse(kind, request.param("genre"), skip)?)
+}
+
 /// `GET /api/titles?q=`: films and series named like the words. With title lookups off in config.yaml it finds none, and says it
 /// is offline.
 fn titles_named(request: daemon.http.Request) -> str needs { daemon.titles.Catalog } fails { core.Error } {
